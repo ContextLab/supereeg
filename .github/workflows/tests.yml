@@ -15,7 +15,6 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     env:
       MPLBACKEND: Agg
-      SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
       # the core install only: optional dependencies are not installed here,
       # and the tests that need them run in the "optional" job below
       SUPEREEG_AUTO_INSTALL: "0"
@@ -33,6 +32,8 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
       - run: pytest -q -m "not optional" --cov=supereeg --cov-report=term-missing
+        env:
+          SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
 
   # Everything, including the tests of optional features (torch backend,
   # hypertools and 3D plots), whose packages are installed on first use.
@@ -44,7 +45,6 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     env:
       MPLBACKEND: Agg
-      SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,6 +62,8 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
       - run: pytest -q
+        env:
+          SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
 
   # The lowest versions the dependency floors in pyproject.toml allow.
   min-versions:
