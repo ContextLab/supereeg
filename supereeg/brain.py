@@ -947,6 +947,40 @@ class Brain:
             plt.show()
         return fig
 
+    def plot_network(self, connectivity=None, out=None, **kwargs):
+        """
+        Render the electrode locations on a 3D brain surface
+
+        Needs htfa and its 3D dependencies (the ``brain3d`` extra), which are
+        installed the first time this is called.
+
+        Parameters
+        ----------
+        connectivity : 'correlation', array-like of shape (n_locs, n_locs) or None
+            Edges to draw between the locations.  'correlation' uses the
+            correlations among the (filtered) channels' time series.  If None
+            (default), only the locations are drawn.
+
+        out : str, os.PathLike or None
+            If given, the image is saved there (PNG, or JPEG for a .jpg suffix)
+
+        kwargs
+            Passed on to ``htfa.brainnet.plot_network`` (for example ``views``,
+            ``node_color``, ``threshold``)
+
+        Returns
+        ----------
+        image
+            The rendered image
+        """
+        from ._plot3d import plot_network
+
+        if isinstance(connectivity, str):
+            if connectivity != 'correlation':
+                raise ValueError("connectivity must be 'correlation', a matrix or None")
+            connectivity = np.corrcoef(self.get_data().values, rowvar=False)
+        return plot_network(self.get_locs().values, connectivity, out=out, **kwargs)
+
     def plot_locs(self, pdfpath=None, show=True):
         """
         Plots electrode locations from brain object

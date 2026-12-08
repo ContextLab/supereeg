@@ -767,6 +767,31 @@ class Model:
 
         return ax
 
+    def plot_network(self, out=None, **kwargs):
+        """
+        Render the model's locations and correlations on a 3D brain surface
+
+        Needs htfa and its 3D dependencies (the ``brain3d`` extra), which are
+        installed the first time this is called.
+
+        Parameters
+        ----------
+        out : str, os.PathLike or None
+            If given, the image is saved there (PNG, or JPEG for a .jpg suffix)
+
+        kwargs
+            Passed on to ``htfa.brainnet.plot_network`` (for example ``views``,
+            ``node_color``, ``threshold``)
+
+        Returns
+        ----------
+        image
+            The rendered image
+        """
+        from ._plot3d import plot_network
+
+        return plot_network(self.get_locs().values, self.get_model(), out=out, **kwargs)
+
     def plot_locs(self, pdfpath=None):
         """
         Plots the model's locations
