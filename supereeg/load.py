@@ -247,11 +247,14 @@ def _is_nifti(path):
     if not (nifti1 or nifti2):
         return False
     try:
-        img = nib.load(path)
-        if not compressed:
-            needed = float(img.dataobj.offset) + float(np.prod(img.shape)) * img.get_data_dtype().itemsize
+        with opener(path, 'rb') as f:
+            header = (nib.Nifti2Header if nifti2 else nib.Nifti1Header).from_fileobj(f)
+        if not compressed and head[344:348] != b'ni1\x00' and head[4:8] != b'ni2\x00':
+            # single-file image: the data follow the header in the same file
+            needed = float(header['vox_offset']) + float(np.prod(header.get_data_shape())) * \
+                header.get_data_dtype().itemsize
             return os.path.getsize(path) >= needed
-    except (OSError, ValueError, nib.filebasedimages.ImageFileError):
+    except (OSError, EOFError, ValueError, nib.spatialimages.HeaderDataError):
         return False
     return True
 
@@ -375,7 +378,8 @@ def _download(name, path, timeout=DOWNLOAD_TIMEOUT):
     """
     fileid, ftype = datadict[name]
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = '{}.{}.{}.part'.format(path, os.getpid(), uuid.uuid4().hex[:8])
+    tmp = os.path.join(os.path.dirname(path), '.{}.{}.{}.part'.format(os.path.basename(path), os.getpid(),
+                                                                    uuid.uuid4().hex[:8]))
     try:
         try:
             response = _load_stream(fileid, timeout=timeout)

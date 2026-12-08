@@ -7,11 +7,11 @@ import pandas as pd
 import pytest
 
 import supereeg as se
+from supereeg.load import _fetch_example
 from supereeg.io import (save_dict_to_hdf5, load_dict_from_hdf5, load_slice_from_hdf5, list_fields,
                          _index_array, _plan_selection, _with_extension, _fspath)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
-EXAMPLE_DIR = os.path.join(os.path.expanduser('~'), 'supereeg_data')
 
 
 def roundtrip(tmp_path, value, compression='gzip'):
@@ -346,7 +346,7 @@ def test_december_2025_model_file_loads():
 
 def test_deepdish_files_recover_root_attributes():
     # values that deepdish stored as attributes of the root group
-    data = load_dict_from_hdf5(os.path.join(EXAMPLE_DIR, 'example_data.bo'))
+    data = load_dict_from_hdf5(_fetch_example('example_data'))
     assert set(data) == {'data', 'locs', 'meta', 'sample_rate', 'sessions', 'date_created'}
     assert data['date_created'] == 'Fri Mar  9 17:09:35 2018'
     assert data['meta'] == {'patient': 'CH003'}
@@ -355,12 +355,12 @@ def test_deepdish_files_recover_root_attributes():
     assert isinstance(data['sessions'], pd.Series) and data['sessions'].name is None
     assert sorted(data['sessions'].unique().tolist()) == [1, 2]
 
-    filt = load_dict_from_hdf5(os.path.join(EXAMPLE_DIR, 'example_filter.bo'))
+    filt = load_dict_from_hdf5(_fetch_example('example_filter'))
     assert filt['meta'] == 'BW013'
     assert filt['date_created'] == 'Mon Jan 15 14:39:35 2018'
     assert filt['sample_rate'] == [499.907]
 
-    path = os.path.join(EXAMPLE_DIR, 'example_model.mo')
+    path = _fetch_example('example_model')
     assert list_fields(path) == ['date_created', 'denominator', 'locs', 'meta', 'n_subs', 'numerator']
     assert load_dict_from_hdf5(path, group='n_subs') == 67
     assert type(load_dict_from_hdf5(path, group='n_subs')) is int
