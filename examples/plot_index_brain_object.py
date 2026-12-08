@@ -34,6 +34,12 @@ bo3 = bo[:, 0]
 
 #returns first 5 timesamples/elecs
 bo4 = bo[:5, :5]
+print(bo4.get_data())
+
+# first 2 seconds of the first 5 electrodes
+bo5 = bo[:512, :5]
+bo5.plot_data()
 
 # or index by both locations and times in place using get_slice method and specify inplace=True
 bo.get_slice(sample_inds=[0,1,2,3,4], loc_inds=[0,1,2,3,4], inplace=True)
+bo.info()

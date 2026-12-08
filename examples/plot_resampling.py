@@ -26,18 +26,18 @@ bo.resample()
 # show new info - nothing changed if resample_rate isn't specified
 bo.info()
 
+# plot the first 2 seconds of the first electrode
+bo.plot_data(electrode=0, time_min=0, time_max=2, title='256 Hz')
+
 # resample to specified sample rate
-bo.resample(100)
+bo.resample(64)
 
 # show new info
 bo.info()
 
+# plot the first 2 seconds of the first electrode again
+bo.plot_data(electrode=0, time_min=0, time_max=2, title='64 Hz')
+
 # can also change sample rate when converting to nifti image
-nii = bo.to_nii(template='gray', vox_size=20, sample_rate=64)
-
-
-
-
-
-
-
+nii = bo.to_nii(template='gray', vox_size=20, sample_rate=32)
+print(nii.shape)

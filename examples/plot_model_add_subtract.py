@@ -10,6 +10,9 @@ In this example, we show you how to add and subtract models.
 
 # Code source: Lucy Owen & Andrew Heusser
 # License: MIT
+import warnings
+
+import matplotlib.pyplot as plt
 import supereeg as se
 import numpy as np
 
@@ -34,43 +37,49 @@ n_samples = 10
 n_subs = 6
 # number of electrodes
 n_elecs = 5
-# simulate some brain objects
-data = [se.simulate_model_bos(n_samples=10, sample_rate=10, locs=locs, sample_locs = n_elecs, set_random_seed=123, noise=0) for x in range(n_subs)]
+# simulate some brain objects (with the same random seed, so every simulated subject has the same electrodes)
+data = [se.simulate_model_bos(n_samples=n_samples, sample_rate=10, locs=locs, sample_locs=n_elecs,
+                              set_random_seed=123, noise=0) for x in range(n_subs)]
 # create a model from the first 5 brain objects and another from 1 brain object
-mo1 = se.Model(data=data[0:5], locs=locs, n_subs=5)
-mo2 = se.Model(data=data[5:6], locs=locs, n_subs=1)
+# (the number of subjects is counted from the brain objects)
+mo1 = se.Model(data=data[0:5], locs=locs)
+mo2 = se.Model(data=data[5:6], locs=locs)
 
 # adding the models
 mo3 = mo1 + mo2
 
-# plot the added model
-mo3.plot_data()
 # adding these models is the same as making a model from all 6 brain objects at once
-mo3_alt = se.Model(data=data[0:6], locs=locs, n_subs=6)
-# plot the alternate model
-mo3_alt.plot_data()
+mo3_alt = se.Model(data=data[0:6], locs=locs)
+
 # show that they're the same
 assert np.allclose(mo3.get_model(), mo3_alt.get_model())
 # show that the number of subjects is also added
 assert(mo3.n_subs == mo1.n_subs + mo2.n_subs)
 
-# you can also subtract models
-mo2_sub = mo3 - mo1
+# you can also subtract models (this warns that the solution is unstable)
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore', UserWarning)
+    mo2_sub = mo3 - mo1
 
-# plot the subtracted model
-mo2_sub.plot_data()
-# plot the original
-mo2.plot_data()
-# show that subratracting mo1 from mo3 will equal mo2
+# show that subtracting mo1 from mo3 will equal mo2
 assert np.allclose(mo2.get_model(), mo2_sub.get_model(), equal_nan=True)
 # show that the number of subjects is also subtracted
 assert(mo2_sub.n_subs == mo2.n_subs)
-# subtraction also updates the meta field, changing stable from True to False
+# subtraction does not change mo3 or mo1; the meta field of the result has stable set to False
 mo2.info()
 mo2_sub.info()
-# now that the new model is not stable, so you can't add anything to it
+# the new model is not stable, so you can't add anything to it
 try:
-    assert mo2_sub + mo3
-except AssertionError:
-    assert True == True
+    mo2_sub + mo3
+except se.UnstableModelError as e:
+    print(e)
 
+# plot the added model, the alternate model, the subtracted model and the original
+f, axes = plt.subplots(2, 2)
+f.set_size_inches(10, 8)
+titles = ['mo1 + mo2', 'Model from all 6 brain objects', '(mo1 + mo2) - mo1', 'mo2']
+for ax, mo, title in zip(axes.ravel(), [mo3, mo3_alt, mo2_sub, mo2], titles):
+    mo.plot_data(ax=ax, show=False, vmin=-1, vmax=1, cmap='RdBu_r')
+    ax.set_title(title)
+plt.tight_layout()
+plt.show()

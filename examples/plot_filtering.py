@@ -20,11 +20,12 @@ bo = se.load('example_filter')
 # plot filtered data as default
 bo.plot_data()
 
-# plot filtered locations as default
+# plot filtered locations as default (removed locations in aqua)
 bo.plot_locs()
 
-# 37 locations
+# 40 electrodes, 37 of which pass the filter
 bo.info()
+print(bo.get_locs().shape)
 
 # or you can set filter to None if you want to plot original data
 bo.filter = None
@@ -32,8 +33,16 @@ bo.filter = None
 # plot unfiltered data
 bo.plot_data()
 
-# plot unfiltered locations (in aqua)
+# plot unfiltered locations
 bo.plot_locs()
 
-# 40 locations
-bo.info()
+# all 40 locations
+print(bo.get_locs().shape)
+
+# apply_filter removes the electrodes that do not pass the filter;
+# with inplace=False it returns a filtered copy
+bo.filter = 'kurtosis'
+bo_f = bo.apply_filter(inplace=False)
+
+# 37 electrodes
+bo_f.info()

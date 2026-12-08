@@ -1,5 +1,3 @@
-:orphan:
-
 .. _api_ref:
 
 .. currentmodule:: supereeg
@@ -7,55 +5,71 @@
 API reference
 =============
 
-.. _plot_api:
-
-Loading Data
-------------------
+Loading and saving data
+-----------------------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  load
+   load
+   save
+   get_data_dir
+   DownloadError
 
 Brain data object
-------------------
+-----------------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  Brain
+   Brain
 
 Model data object
-------------------
+-----------------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  Model
+   Model
+   Predictor
+   average_corrmats
+   UnstableModelError
 
 Nifti data object
-------------------
+-----------------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  Nifti
+   Nifti
+   Nifti2
+
+Location data object
+--------------------
+
+.. autosummary::
+   :toctree: generated
+
+   Location
+   tal2mni
 
 Simulations
-------------------
+-----------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  simulate_locations
-  simulate_model_bos
-  simulate_bo
-  create_cov
+   simulate_locations
+   simulate_bo
+   simulate_model_bos
+   simulate_model_data
+   create_cov
 
-Helpers
-------------------
+Optional dependencies
+---------------------
 
 .. autosummary::
-  :toctree:
+   :toctree: generated
 
-  tal2mni
+   set_autoinstall
+   require

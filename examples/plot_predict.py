@@ -22,7 +22,8 @@ bo = se.load('example_data')
 # load example model
 model = se.load('example_model')
 
-# the default will replace the electrode location with the nearest voxel and reconstruct at all other locations
+# the default keeps the electrodes at their own locations and reconstructs at all model locations;
+# force_update=True also updates a copy of the model with the subject's correlation matrix first
 reconstructed_bo = model.predict(bo, force_update=True)
 
 # plot locations colored by label
@@ -30,6 +31,9 @@ reconstructed_bo.plot_locs()
 
 # print out info on new brain object
 reconstructed_bo.info()
+
+# the model itself is not changed by predict
+model.info()
 
 # save as nifti
 reconstructed_nii = reconstructed_bo.to_nii(template='gray', vox_size=20)

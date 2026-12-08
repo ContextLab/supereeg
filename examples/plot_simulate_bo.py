@@ -5,10 +5,11 @@ Simulating a brain object
 =============================
 
 In this example, we demonstrate the simulate_bo function.
-First, we'll load in some example locations. Then we'll simulate 1
+First, we'll simulate 100 locations. Then we'll simulate 1
 brain object specifying a noise parameter and the correlational structure
-of the data (a toeplitz matrix). We'll then subsample 10 locations from the
-original brain object.
+of the data (a random positive semi-definite matrix). We'll then subsample 90 locations from the
+original brain object, and use a model made from the original brain object
+to predict activity at the remaining 10 locations.
 
 """
 
@@ -16,7 +17,6 @@ original brain object.
 # License: MIT
 
 import supereeg as se
-from supereeg.helpers import _corr_column
 import numpy as np
 
 # simulate 100 locations
@@ -25,7 +25,7 @@ locs = se.simulate_locations(n_elecs=100)
 # simulate brain object
 bo = se.simulate_bo(n_samples=1000, sample_rate=100, cov='random', locs=locs, noise =.1)
 
-# sample 10 locations, and get indices
+# sample 90 locations, and get indices
 sub_locs = locs.sample(90, replace=False).sort_values(['x', 'y', 'z']).index.values.tolist()
 
 # index brain object to get sample patient
@@ -46,9 +46,14 @@ bo_s = r_model.predict(bo_sample, nearest_neighbor=False)
 # find indices for reconstructed locations
 recon_labels = np.where(np.array(bo_s.label) != 'observed')
 
-# find correlations between predicted and actual data
-corrs = _corr_column(bo.get_data().values, bo_s.get_data().values)
+# find correlations between predicted and actual data at each location
+actual = bo.get_zscore_data()
+predicted = bo_s.get_zscore_data()
+corrs = np.mean(actual * predicted, axis=0)
 
 # index reconstructed correlations
-corrs[recon_labels].mean()
+print(corrs[recon_labels].mean())
+
+# plot the predicted data
+bo_s.plot_data()
 
