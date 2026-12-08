@@ -1,23 +1,33 @@
-from __future__ import print_function
+import gzip
+import inspect
 import os
+import struct
+import uuid
 import warnings
-import requests
+
+import h5py
+import nibabel as nib
 import numpy as np
-import pandas as pd
-from datetime import datetime
+import requests
+
 from .brain import Brain
 from .model import Model
 from .nifti import Nifti
 from .location import Location
-from .helpers import _resample_nii
-from .io import load_dict_from_hdf5, load_slice_from_hdf5
+from ._data_helpers import _resample_nii, _session_groups
+from ._model_helpers import _z2r
+from .io import load_dict_from_hdf5, load_slice_from_hdf5, list_fields, _fspath, _index_array
 
 BASE_URL = 'https://docs.google.com/uc?export=download'
+DOWNLOAD_URL = 'https://drive.usercontent.google.com/download'
+DATA_DIR_ENV = 'SUPEREEG_DATA_DIR'
 homedir = os.path.expanduser('~')
 datadir = os.path.join(homedir, 'supereeg_data')
 
+# (connect, read) timeouts in seconds for downloads
+DOWNLOAD_TIMEOUT = (15, 120)
 
-datadict = { #TODO: do the data types need to be specified or could they be inferred from the downloaded objects?
+datadict = {
     'example_data': ['1kijSKt-QLEZ1O3J5Pk-8aByn33bPCAFl', 'bo'],
     'example_model': ['1l4s7mE0KbPMmIcIA9JQzSZHCA8LWFq1I', 'mo'],
     'example_nifti': ['17VeBTruexTERwBjq1UvU6BbBRt0jkBzi', 'nii'],
@@ -28,20 +38,49 @@ datadict = { #TODO: do the data types need to be specified or could they be infe
     'pyFR_k10r20_6mm': ['1yH47fldoeuK0AQtOhMM-P2P0Dv_zH5G6', 'mo']
 }
 
+_RETURN_TYPES = ('bo', 'mo', 'nii', 'locs')
+_HDF5_TYPES = ('bo', 'mo', 'locs')
+
+
+class DownloadError(ValueError):
+    """Raised when an example dataset cannot be downloaded or the download is not a valid file."""
+
+
+def get_data_dir():
+    """
+    Directory in which downloaded example data are kept
+
+    Returns
+    ----------
+    path : str
+        The value of the ``SUPEREEG_DATA_DIR`` environment variable if it is
+        set, otherwise ``~/supereeg_data``
+    """
+    return os.environ.get(DATA_DIR_ENV) or datadir
+
+
+def _example_path(name):
+    """Path of the cached file of an example dataset."""
+    return os.path.join(get_data_dir(), name + '.' + datadict[name][1])
+
 
 def load(fname, vox_size=None, return_type=None, sample_inds=None,
          loc_inds=None, field=None):
     """
-    Load nifti file, brain or model object, or example data.
+    Load nifti file, brain, model or location object, or example data.
 
-    This function can load in example data, as well as nifti objects (.nii), brain objects (.bo)
-    and model objects (.mo) by detecting the extension and calling the appropriate
+    This function can load in example data, as well as nifti objects (.nii, .nii.gz), brain objects (.bo),
+    model objects (.mo) and location objects (.locs) by detecting the extension and calling the appropriate
     load function.  Thus, be sure to include the file extension in the fname
     parameter.
 
+    Example data are downloaded the first time they are requested and kept in
+    the directory named by the ``SUPEREEG_DATA_DIR`` environment variable
+    (default: ``~/supereeg_data``).
+
     Parameters
     ----------
-    fname : str
+    fname : str or os.PathLike
 
         The name of the example data or a filepath.
 
@@ -54,7 +93,7 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
 
             example_model - example model object with locations from gray masked brain downsampled to 20mm (n = 210)
 
-            example_nifti - example nifti file from gray masked brain downsampled to 20mm (n = 210)
+            example_nifti - example 4D nifti file (500 volumes) on a 6mm grid, with 62 non-zero voxels
 
 
         Nifti templates :
@@ -66,14 +105,13 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
 
         Models :
 
-            pyfr - model used for analyses from Owen LLW and Manning JR (2017) Towards Human Super EEG. bioRxiv: 121020`
+            pyFR_k10r20_20mm, pyFR_k10r20_6mm - models used for analyses from Owen LLW and Manning JR (2017)
+            Towards Human Super EEG. bioRxiv: 121020, at locations 20mm and 6mm apart
 
-                vox_size options: 6mm and 20mm
 
+    vox_size : int, float or 3 values
 
-    vox_size : int or float
-
-        Voxel size for loading and resampling nifti image
+        Voxel size (mm) for resampling a nifti image
 
     return_type : str
 
@@ -85,179 +123,372 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
 
             'nii' - returns supereeg.Nifti
 
+            'locs' - returns supereeg.Location
+
     sample_inds : int, list or slice
         Indices of samples you'd like to load in. Only works for Brain object.
 
     loc_inds : int, list or slice
-        Indices of slices you'd like to load in. Only works for Brain object.
+        Indices of locations you'd like to load in. Only works for Brain object.
+        Only the requested samples and locations are read from disk.  At
+        least one of ``sample_inds`` and ``loc_inds`` must be an integer if
+        both are given.
 
     field : str
         The particular field of the data you want to load. This will work for
-        Brain objects and Model objects.
+        Brain, Model and Location objects.
 
     Returns
     ----------
-    data : supereeg.Nifti, supereeg.Brain or supereeg.Model
-        Data to be returned
+    data : supereeg.Nifti, supereeg.Brain, supereeg.Model or supereeg.Location
+        Data to be returned (or the value of ``field``)
 
     """
+    if return_type is not None and return_type not in _RETURN_TYPES:
+        raise ValueError("return_type must be one of 'bo', 'mo', 'nii', 'locs' or None, not " + repr(return_type))
     if field is not None and (sample_inds is not None or loc_inds is not None):
         raise ValueError("Using both field and slicing currently not supported.")
 
-    if fname in datadict.keys():
-        data = _load_example(fname, datadict[fname], sample_inds, loc_inds, field)
+    if isinstance(fname, str) and fname in datadict:
+        path = _fetch_example(fname)
+        ftype = datadict[fname][1]
     else:
-        data = _load_from_path(fname, sample_inds, loc_inds, field)
+        path = _fspath(fname)
+        ftype = _file_type(path)
+        if not os.path.exists(path):
+            raise FileNotFoundError('File not found: ' + path)
+
+    data = _load_file(path, ftype, sample_inds, loc_inds, field)
     if field is None:
         return _convert(data, return_type, vox_size)
     else:
         return data
 
 
+def _file_type(path):
+    """
+    Type of a supereeg file, from its extension
+
+    Parameters
+    ----------
+    path : str
+        A file path
+
+    Returns
+    ----------
+    ftype : 'bo', 'mo', 'locs' or 'nii'
+        The type of the file
+
+    Raises
+    ----------
+    ValueError
+        If the extension is not one of .bo, .mo, .locs, .nii and .nii.gz
+    """
+    lower = path.lower()
+    for ext, ftype in (('.bo', 'bo'), ('.mo', 'mo'), ('.locs', 'locs'), ('.nii', 'nii'), ('.nii.gz', 'nii')):
+        if lower.endswith(ext):
+            return ftype
+    raise ValueError("Filetype not recognized. Must be .bo, .mo, .locs, .nii or .nii.gz: " + path)
+
+
 def _convert(data, return_type, vox_size):
-    """ Converts between bo, mo and nifti """
-    if return_type is None and vox_size is None:
+    """ Converts between bo, mo, nifti and locations """
+    if return_type is None:
+        if vox_size is None:
+            return data
+        if isinstance(data, Nifti):
+            return _resample_nii(data, target_res=vox_size)
+        warnings.warn('Data is not a Nifti file, therefore vox_size was not computed '
+                      ' Please specify nii as return_type if you would like a Nifti returned.')
         return data
-    elif return_type is None and vox_size is not None:
-        if type(data) is Nifti:
-            return _resample_nii(data, target_res=vox_size)
-        else:
-            warnings.warn('Data is not a Nifti file, therefore vox_size was not computed '
-                          ' Please specify nii as return_type if you would like a Nifti returned.')
-            return data
     elif return_type == 'nii':
-        if type(data) is not Nifti:
-            data = Nifti(data)
-        if vox_size:
+        if not isinstance(data, Nifti):
+            if isinstance(data, Location):
+                raise ValueError('Locations hold no data and cannot be converted to a Nifti image')
+            if vox_size is not None:
+                return Nifti(data, vox_size=vox_size)
+            return Nifti(data)
+        if vox_size is not None:
             return _resample_nii(data, target_res=vox_size)
-        else:
-            return data
+        return data
     elif return_type == 'bo':
-        if type(data) is not Brain:
+        if not isinstance(data, Brain):
             data = Brain(data)
         return data
     elif return_type == 'mo':
-        if type(data) is not Model:
+        if not isinstance(data, Model):
             data = Model(data)
+        return data
+    else:
+        if not isinstance(data, Location):
+            data = Location(data)
         return data
 
 
-def _load_example(fname, fileid, sample_inds, loc_inds, field):
-    """ Loads in dataset given a google file id """
-    fullpath = os.path.join(homedir, 'supereeg_data', fname + '.' + fileid[1])
-    if not os.path.exists(datadir):
-        os.makedirs(datadir)
-    if not os.path.exists(fullpath):
-        try:
-            _download(fname, _load_stream(fileid[0]), fileid[1])
-            data = _load_from_cache(fname, fileid[1], sample_inds, loc_inds, field)
-        except ValueError as e:
-            print(e)
-            raise ValueError('Download failed.')
-    else:
-        try:
-            data = _load_from_cache(fname, fileid[1], sample_inds, loc_inds, field)
-        except:
-            try:
-                _download(fname, _load_stream(fileid[0]), fileid[1])
-                data = _load_from_cache(fname, fileid[1], sample_inds, loc_inds, field)
-            except ValueError as e:
-                print(e)
-                raise ValueError('Download failed. Try deleting cache data in'
-                                 ' ~/supereeg_data.')
-    return data
+# ---------------------------------------------------------------------------
+# example data: cache and download
+# ---------------------------------------------------------------------------
+
+def _is_nifti(path):
+    """True if the file starts with a complete NIfTI-1 or NIfTI-2 header and is not truncated."""
+    try:
+        with open(path, 'rb') as f:
+            compressed = f.read(2) == b'\x1f\x8b'
+        opener = gzip.open if compressed else open
+        with opener(path, 'rb') as f:
+            head = f.read(352)
+    except (OSError, EOFError):
+        return False
+    if len(head) < 348:
+        return False
+    sizeof_hdr = {struct.unpack('<i', head[:4])[0], struct.unpack('>i', head[:4])[0]}
+    nifti1 = 348 in sizeof_hdr and head[344:348] in (b'n+1\x00', b'ni1\x00')
+    nifti2 = 540 in sizeof_hdr and head[4:8] in (b'n+2\x00', b'ni2\x00')
+    if not (nifti1 or nifti2):
+        return False
+    try:
+        img = nib.load(path)
+        if not compressed:
+            needed = float(img.dataobj.offset) + float(np.prod(img.shape)) * img.get_data_dtype().itemsize
+            return os.path.getsize(path) >= needed
+    except (OSError, ValueError, nib.filebasedimages.ImageFileError):
+        return False
+    return True
 
 
-def _load_stream(fileid):
-    """ Retrieve data from google drive """
-    def _get_confirm_token(response):
-        # Check cookies first (older method)
-        for key, value in response.cookies.items():
-            if key.startswith('download_warning'):
-                return value
-        return None
+def _is_hdf5(path):
+    """True if the file can be opened as an HDF5 file."""
+    try:
+        if not h5py.is_hdf5(path):
+            return False
+        with h5py.File(path, 'r') as f:
+            len(f.keys())
+    except OSError:
+        return False
+    return True
 
+
+def _valid_file(path, ftype):
+    """
+    Check that a file is a readable file of the expected kind
+
+    Parameters
+    ----------
+    path : str
+        Path of the file
+
+    ftype : 'bo', 'mo', 'locs' or 'nii'
+        Expected type
+
+    Returns
+    ----------
+    valid : bool
+        False for missing, truncated or corrupt files and for anything that
+        is not HDF5 (bo, mo, locs) or NIfTI (nii), such as an HTML page
+    """
+    if not os.path.isfile(path):
+        return False
+    return _is_nifti(path) if ftype == 'nii' else _is_hdf5(path)
+
+
+def _fetch_example(name):
+    """
+    Return the path of an example dataset, downloading it if necessary
+
+    The file is downloaded only if it is missing from the data directory or
+    cannot be read.
+
+    Parameters
+    ----------
+    name : str
+        A key of ``datadict``
+
+    Returns
+    ----------
+    path : str
+        Path of the cached file
+    """
+    path = _example_path(name)
+    if not _valid_file(path, datadict[name][1]):
+        _download(name, path)
+    return path
+
+
+def _load_stream(fileid, timeout=DOWNLOAD_TIMEOUT):
+    """
+    Open a streaming download of a file from Google Drive
+
+    Parameters
+    ----------
+    fileid : str
+        Google Drive file id
+
+    timeout : float or (float, float)
+        Connection and read timeouts in seconds
+
+    Returns
+    ----------
+    response : requests.Response
+        A streaming response (the caller must close it)
+    """
     session = requests.Session()
-    response = session.get(BASE_URL, params={'id': fileid}, stream=True)
+    response = session.get(BASE_URL, params={'id': fileid}, stream=True, timeout=timeout)
 
-    # Check if we got the virus scan warning page
-    token = _get_confirm_token(response)
+    token = None
+    for key, value in response.cookies.items():
+        if key.startswith('download_warning'):
+            token = value
     if token:
-        params = {'id': fileid, 'confirm': token}
-        response = session.get(BASE_URL, params=params, stream=True)
-    else:
-        # Check if response is HTML (virus scan warning page)
-        content_type = response.headers.get('Content-Type', '')
-        if 'text/html' in content_type:
-            # For large files, Google returns a virus scan warning page
-            # We need to confirm the download with confirm=t
-            params = {'id': fileid, 'confirm': 't', 'export': 'download'}
-            # Use the usercontent URL for direct download
-            download_url = 'https://drive.usercontent.google.com/download'
-            response = session.get(download_url, params=params, stream=True)
+        response.close()
+        response = session.get(BASE_URL, params={'id': fileid, 'confirm': token}, stream=True, timeout=timeout)
+    elif 'text/html' in response.headers.get('Content-Type', ''):
+        # large files: Google answers with a "can't scan for viruses" page; confirm the download
+        response.close()
+        response = session.get(DOWNLOAD_URL, params={'id': fileid, 'confirm': 't', 'export': 'download'},
+                               stream=True, timeout=timeout)
     return response
 
 
-def _download(fname, data, ext):
-    """ Download data to cache """
-    fullpath = os.path.join(homedir, 'supereeg_data', fname)
-    with open(fullpath + '.' + ext, 'wb') as f:
-        f.write(data.content)
+def _download(name, path, timeout=DOWNLOAD_TIMEOUT):
+    """
+    Download an example dataset into the data directory
+
+    The download is streamed to a temporary file, checked, and only then
+    moved into place.
+
+    Parameters
+    ----------
+    name : str
+        A key of ``datadict``
+
+    path : str
+        Where to put the file
+
+    timeout : float or (float, float)
+        Connection and read timeouts in seconds
+
+    Raises
+    ----------
+    DownloadError
+        If the download fails or the downloaded file is not a valid HDF5 or
+        NIfTI file (``DownloadError`` is a ``ValueError``)
+    """
+    fileid, ftype = datadict[name]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = '{}.{}.{}.part'.format(path, os.getpid(), uuid.uuid4().hex[:8])
+    try:
+        try:
+            response = _load_stream(fileid, timeout=timeout)
+            try:
+                response.raise_for_status()
+                with open(tmp, 'wb') as f:
+                    for chunk in response.iter_content(chunk_size=1 << 20):
+                        f.write(chunk)
+            finally:
+                response.close()
+        except requests.RequestException as e:
+            raise DownloadError("Download failed for '{}': {}".format(name, e)) from e
+        if not _valid_file(tmp, ftype):
+            with open(tmp, 'rb') as f:
+                start = f.read(200).lstrip().lower()
+            what = 'an HTML page' if start.startswith((b'<!doctype', b'<html')) else 'not a valid file'
+            raise DownloadError("Download failed for '{}': the server returned {} instead of a {} file. Try again "
+                                "later, or put the file at {}".format(name, what, 'NIfTI' if ftype == 'nii' else
+                                                                      'HDF5', path))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+# ---------------------------------------------------------------------------
+# reading files
+# ---------------------------------------------------------------------------
+
+def _load_file(path, ftype, sample_inds=None, loc_inds=None, field=None):
+    """
+    Load a file of a known type (shared by example data and user files)
+
+    Parameters
+    ----------
+    path : str
+        Path of the file
+
+    ftype : 'bo', 'mo', 'locs' or 'nii'
+        Type of the file
+
+    sample_inds, loc_inds : index or None
+        Samples and locations of a Brain object to load
+
+    field : str or None
+        Single field to load
+
+    Returns
+    ----------
+    data : object
+        A Brain, Model, Nifti or Location object, or the value of ``field``
+    """
+    if field is not None:
+        if ftype not in _HDF5_TYPES:
+            raise ValueError("Can only load field from Brain, Model or Location object.")
+        return _load_field(path, field)
+    if (sample_inds is not None or loc_inds is not None) and ftype != 'bo':
+        raise ValueError('sample_inds and loc_inds can only be used with Brain objects (.bo files)')
+
+    if ftype == 'bo':
+        if sample_inds is not None or loc_inds is not None:
+            return Brain(**_load_slice(path, sample_inds, loc_inds))
+        return Brain._from_dict(load_dict_from_hdf5(path))
+    elif ftype == 'mo':
+        return _load_model(path)
+    elif ftype == 'nii':
+        return Nifti(path)
+    else:
+        return Location._from_dict(load_dict_from_hdf5(path))
 
 
 def _load_from_path(fpath, sample_inds=None, loc_inds=None, field=None):
     """ Load a file from a local path """
-    try:
-        ext = fpath.split('.')[-1]
-    except:
-        raise ValueError("Must specify a file extension.")
-    if field is not None:
-        if ext in ['bo', 'mo']:
-            return _load_field(fpath, field)
-        else:
-            raise ValueError("Can only load field from Brain or Model object.")
-    elif ext == 'bo':
-        if sample_inds is not None or loc_inds is not None:
-            return Brain(**_load_slice(fpath, sample_inds, loc_inds))
-        else:
-            return Brain(**load_dict_from_hdf5(fpath))
-    elif ext == 'mo':
-        return Model(**load_dict_from_hdf5(fpath))
-    elif ext in ('nii', 'gz'):
-        return Nifti(fpath)
-    else:
-        raise ValueError("Filetype not recognized. Must be .bo, .mo or .nii.")
+    fpath = _fspath(fpath)
+    return _load_file(fpath, _file_type(fpath), sample_inds, loc_inds, field)
 
 
 def _load_from_cache(fname, ftype, sample_inds=None, loc_inds=None, field=None):
     """ Load a file from local data cache """
-    fullpath = os.path.join(homedir, 'supereeg_data', fname + '.' + ftype)
-    if field is not None:
-        if ftype in ['bo', 'mo']:
-            return _load_field(fullpath, field)
-        else:
-            raise ValueError("Can only load field from Brain or Model object.")
-    elif ftype == 'bo':
-        if sample_inds is not None or loc_inds is not None:
-            return Brain(**_load_slice(fullpath, sample_inds, loc_inds))
-        else:
-            return Brain(**load_dict_from_hdf5(fullpath))
-    elif ftype == 'mo':
-        # if the model was created using supereeg<0.2.0, load using the "old" format
-        # (i.e. supereeg>=0.2.0 computes model in log space)
-        date_created = _load_field(fullpath, field='date_created')
-        if datetime.strptime(date_created, "%c") < datetime(2018, 7, 27, 14, 40, 48, 359141):
-            num = _load_field(fullpath, field='numerator')
-            den = _load_field(fullpath, field='denominator')
-            locs = _load_field(fullpath, field='locs')
-            n_subs = _load_field(fullpath, field='n_subs')
-            return Model(data=np.divide(num, den), locs=locs, n_subs=n_subs)
-        else:
-            return Model(**load_dict_from_hdf5(fullpath))
-    elif ftype == 'nii':
-        return Nifti(fullpath)
-    elif ftype == 'locs':
-        return Location(fullpath)
+    return _load_file(os.path.join(get_data_dir(), fname + '.' + ftype), ftype, sample_inds, loc_inds, field)
+
+
+def _load_model(path):
+    """
+    Load a Model object from a .mo file
+
+    Models saved by supereeg < 0.2.0 hold sums of Fisher z-transformed
+    correlations (a real-valued numerator) and their weights; they are
+    converted to correlations.  Newer files hold the numerator in log-complex
+    form and are passed to the Model constructor as they are.
+
+    Parameters
+    ----------
+    path : str
+        Path of the file
+
+    Returns
+    ----------
+    mo : supereeg.Model
+        The Model object
+    """
+    fields = load_dict_from_hdf5(path)
+    accepted = inspect.signature(Model.__init__).parameters
+    numerator = fields.get('numerator')
+    if numerator is not None and not np.iscomplexobj(numerator):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            corrs = _z2r(np.divide(np.asarray(numerator, dtype=float), np.asarray(fields['denominator'], dtype=float)))
+        kwargs = dict(data=corrs, locs=fields['locs'], n_subs=fields.get('n_subs'))
+        for key in ('date_created', 'meta'):
+            if fields.get(key) is not None and key in accepted:
+                kwargs[key] = fields[key]
+        return Model(**kwargs)
+    return Model(**{k: v for k, v in fields.items() if k in accepted and k != 'self'})
 
 
 def _load_field(fname, field):
@@ -269,6 +500,9 @@ def _load_slice(fname, sample_inds=None, loc_inds=None):
     """
     Load a slice of a brain object
 
+    Only the requested samples and locations of the data are read from disk.
+    Indices refer to the samples and electrodes stored in the file.
+
     Parameters
     ----------
     fname : str
@@ -278,7 +512,7 @@ def _load_slice(fname, sample_inds=None, loc_inds=None):
         Indices of samples you'd like to load in
 
     loc_inds : int, list or slice
-        Indices of slices you'd like to load in
+        Indices of locations you'd like to load in
 
     Returns
     ----------
@@ -286,55 +520,52 @@ def _load_slice(fname, sample_inds=None, loc_inds=None):
         Dictionary of contents to pass to brain object
 
     """
-    sr = load_dict_from_hdf5(fname, group='/sample_rate')
-    meta = load_dict_from_hdf5(fname, group='/meta')
-    date_created = load_dict_from_hdf5(fname, group='/date_created')
-
-    # Load full data and locs first, then slice
-    # This is necessary because h5py slicing is more limited than deepdish
-    full_data = load_dict_from_hdf5(fname, group='/data')
-    full_locs = load_dict_from_hdf5(fname, group='/locs')
-    sessions_data = load_dict_from_hdf5(fname, group='/sessions')
-
-    # Convert to numpy arrays if needed
-    if isinstance(full_data, pd.DataFrame):
-        full_data = full_data.values
-    if isinstance(full_locs, pd.DataFrame):
-        full_locs = full_locs.values
-
-    # Handle sessions - could be Series, list, or array
-    if isinstance(sessions_data, pd.Series):
-        sessions_series = sessions_data
-    else:
-        sessions_series = pd.Series(sessions_data)
-
     if sample_inds is not None and loc_inds is not None:
-        if not isinstance(sample_inds, int) and not isinstance(loc_inds, int):
-            raise IndexError("Slicing with 2 lists is currently not supported.")
-        data = full_data[sample_inds, loc_inds] if isinstance(sample_inds, int) else full_data[sample_inds][:, loc_inds]
-        locs = full_locs[loc_inds, :] if not isinstance(loc_inds, int) else full_locs[loc_inds:loc_inds+1, :]
-        sessions = sessions_series.iloc[sample_inds].tolist() if hasattr(sessions_series.iloc[sample_inds], 'tolist') else [sessions_series.iloc[sample_inds]]
-    elif loc_inds is None:
-        data = full_data[sample_inds, :]
-        locs = full_locs
-        sessions = sessions_series.iloc[sample_inds].tolist() if hasattr(sessions_series.iloc[sample_inds], 'tolist') else [sessions_series.iloc[sample_inds]]
-    elif sample_inds is None:
-        data = full_data[:, loc_inds]
-        locs = full_locs[loc_inds, :] if not isinstance(loc_inds, int) else full_locs[loc_inds:loc_inds+1, :]
-        sessions = sessions_series.tolist()
+        if np.ndim(sample_inds) != 0 or isinstance(sample_inds, slice):
+            if np.ndim(loc_inds) != 0 or isinstance(loc_inds, slice):
+                raise IndexError("Slicing with 2 lists is currently not supported.")
 
-    # Ensure sr is a list
-    if not isinstance(sr, list):
-        if hasattr(sr, 'tolist'):
-            sr = sr.tolist()
-        else:
-            sr = [sr]
+    available = list_fields(fname)
 
-    sample_rate = [sr[int(s-1)] for s in np.unique(sessions)]
-    data = np.atleast_2d(data)
-    locs = np.atleast_2d(locs)
-    if locs.shape[0] == 1:
-        if data.shape[1] > data.shape[0]:
-            data = data.T
-    return dict(data=data, locs=locs,
-                sample_rate=sample_rate, meta=meta, date_created=date_created)
+    def get(name, default=None):
+        return load_dict_from_hdf5(fname, group=name) if name in available else default
+
+    data = np.atleast_2d(load_slice_from_hdf5(fname, 'data', (sample_inds, loc_inds)))
+    locs = np.asarray(get('locs'), dtype=float).reshape(-1, 3)
+    sessions = get('sessions')
+    n_samples_file = None if sessions is None else len(sessions)
+    n_locs_file = locs.shape[0]
+    loc_pos = _index_array(loc_inds, n_locs_file)
+
+    fields = dict(data=data, locs=locs[loc_pos], meta=get('meta'), date_created=get('date_created'))
+
+    sample_rate = get('sample_rate')
+    if sessions is not None:
+        sessions = np.asarray(sessions)
+        sample_pos = _index_array(sample_inds, n_samples_file)
+        fields['sessions'] = sessions[sample_pos]
+        if sample_rate is not None:
+            rates = np.asarray(sample_rate, dtype=float).ravel().tolist()
+            groups = [s for s, rows in _session_groups(sessions)]
+            if len(rates) == 1:
+                rates = rates * len(groups)
+            if len(rates) == len(groups):
+                rate_of = dict(zip(groups, rates))
+                sample_rate = [rate_of[s] for s, rows in _session_groups(fields['sessions'])]
+        events = get('events')
+        if events is not None:
+            fields['events'] = np.asarray(events)[sample_pos]
+    fields['sample_rate'] = sample_rate
+
+    kurtosis = get('kurtosis')
+    if kurtosis is not None and np.size(kurtosis) == n_locs_file:
+        fields['kurtosis'] = np.asarray(kurtosis, dtype=float).ravel()[loc_pos]
+    label = get('label')
+    if label is not None and len(label) == n_locs_file:
+        fields['label'] = [label[i] for i in loc_pos]
+    for name in ('kurtosis_threshold', 'minimum_voxel_size', 'maximum_voxel_size', 'affine', 'nifti_shape'):
+        if name in available:
+            fields[name] = get(name)
+    if 'filter' in available:
+        fields['filter'] = get('filter')
+    return fields
