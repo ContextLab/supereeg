@@ -751,7 +751,7 @@ def test_to_nii2(locs):
         expected[centre] = expected[centre] / weights[centre]
         weights[centre] = 1
     assert np.allclose(volume, expected)
-    assert np.count_nonzero(volume[..., 0]) == 8 + 4 + 1
+    assert np.count_nonzero(volume[..., 0]) == 8 + 4 + 1 - 2       # two voxels are shared by two electrodes
     assert np.allclose(volume[1, 2, 3], data[:, 0])
 
 

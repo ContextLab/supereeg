@@ -1,6 +1,7 @@
 import operator
 import os
 
+import nibabel as nib
 import numpy as np
 import pandas as pd
 from nibabel import Nifti1Image, Nifti2Image
@@ -47,7 +48,7 @@ class _NiftiMixin:
                 path = os.fspath(data)
                 if not os.path.exists(path):
                     raise FileNotFoundError('Nifti file not found: ' + path)
-                data = self._nib_class.load(path)
+                data = nib.load(path)  # NIfTI-1 or NIfTI-2, whichever the file is
 
         if isinstance(data, Model):
             data = Brain(data)
