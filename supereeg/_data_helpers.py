@@ -49,7 +49,7 @@ def _path_with_default_extension(path, ext):
         Extension including the leading dot
 
     Returns
-    ----------
+    -------
     path : str
         The path, with an extension
     """
@@ -72,7 +72,7 @@ def _cached_template(name, res):
         Voxel size in mm (None: the template's own resolution)
 
     Returns
-    ----------
+    -------
     data : numpy.ndarray
         Image data (a copy that the caller may modify)
 
@@ -113,7 +113,7 @@ def _std(res=None):
         If None, the template is returned at its own resolution (2 mm).
 
     Returns
-    ----------
+    -------
     results : supereeg.Nifti
          Nifti image of the standard brain
 
@@ -137,7 +137,7 @@ def _gray(res=None):
         If None, the template is returned at its own resolution (2 mm).
 
     Returns
-    ----------
+    -------
     results : supereeg.Nifti
          Nifti image of gray masked brain
 
@@ -158,7 +158,7 @@ def _as_voxel_size(res):
         Voxel size in mm
 
     Returns
-    ----------
+    -------
     size : numpy.ndarray
         Array of 3 voxel dimensions
     """
@@ -198,7 +198,7 @@ def _resample_nii(x, target_res, precision=5, interpolation='linear'):
         Interpolation used by nilearn (default: 'linear')
 
     Returns
-    ----------
+    -------
     results : supereeg.Nifti
          Resampled Nifti image
 
@@ -246,7 +246,7 @@ def _session_groups(sessions):
         Session identifier of each sample
 
     Returns
-    ----------
+    -------
     groups : list of (label, numpy.ndarray)
         Each session's identifier and the positions of its samples
     """
@@ -270,7 +270,7 @@ def _apply_by_file_index(bo, xform, aggregator):
         Function for aggregating results across multiple iterations
 
     Returns
-    ----------
+    -------
     results : numpy ndarray
          Array of aggregated results
 
@@ -295,7 +295,7 @@ def _kurt_vals(bo):
         Contains data
 
     Returns
-    ----------
+    -------
     results: 1D ndarray
         Maximum kurtosis across sessions for each channel (NaN if undefined)
 
@@ -327,7 +327,7 @@ def _get_corrmat(bo):
 
 
     Returns
-    ----------
+    -------
     results: 2D np.ndarray
         The average correlation matrix across sessions
 
@@ -358,7 +358,7 @@ def _z_score(bo):
         Contains data
 
     Returns
-    ----------
+    -------
     results: 2D np.ndarray
         Samples by electrodes array, each electrode z-scored within each
         session.  Rows are in the same order as in the Brain object.
@@ -389,7 +389,7 @@ def filter_elecs(bo, measure='kurtosis', threshold=10):
         Threshold for filtering
 
     Returns
-    ----------
+    -------
     result : brain object
         Brain object with electrodes and corresponding data that passes kurtosis thresholding
 
@@ -420,7 +420,7 @@ def filter_subj(bo, measure='kurtosis', return_locs=False, threshold=10):
         Threshold for filtering.
 
     Returns
-    ----------
+    -------
     result : meta brain object or None
         Meta field from brain object if two or more electrodes pass kurtosis thresholding.
 
@@ -465,7 +465,7 @@ def _normalize_Y(Y_matrix):
         Raw activity from each electrode channel
 
     Returns
-    ----------
+    -------
     results : pandas.DataFrame
         Normalized activity from each electrode channel
 
@@ -491,7 +491,7 @@ def _fullfact(dims):
         Number of levels of each factor
 
     Returns
-    ----------
+    -------
     design : numpy.ndarray
         prod(dims) by len(dims) array holding every combination of levels
         (numbered from 1); the first column varies fastest
@@ -511,7 +511,7 @@ def _vox_size(locs):
         Locations in brain extracted from nifti
 
     Returns
-    ----------
+    -------
     results : ndarray
         1 x n_dims of voxel size: the smallest spacing between distinct
         coordinates along each dimension (3 if all coordinates are equal)
@@ -564,7 +564,7 @@ def make_gif_pngs(nifti, gif_path, index=range(100, 200), name=None, **kwargs):
         Passed to ``nilearn.plotting.plot_glass_brain``
 
     Returns
-    ----------
+    -------
     results : str
         Path of the gif, built from one png per timepoint
 
@@ -661,7 +661,7 @@ def make_sliced_gif_pngs(nifti, gif_path, time_index=range(100, 200), slice_inde
         (``display_mode`` defaults to 'x')
 
     Returns
-    ----------
+    -------
     results : str
         Path of the gif
     """
@@ -705,7 +705,7 @@ def make_slices(nifti, gif_path, time_index=range(100, 200), slice_index=range(-
         (``display_mode`` defaults to 'x')
 
     Returns
-    ----------
+    -------
     results : str
         Path of the gif
     """
@@ -738,7 +738,7 @@ def _resample_all(bo, resample_rate):
         New sample rate in Hz (one value, or one per session)
 
     Returns
-    ----------
+    -------
     data : pandas.DataFrame
         Resampled data (all electrodes)
 
@@ -801,7 +801,7 @@ def _resample(bo, resample_rate=64):
         New sample rate in Hz (one value, or one per session)
 
     Returns
-    ----------
+    -------
     results: tuple
         Resampled data - pd.DataFrame
         Resampled sessions - pd.Series
@@ -832,7 +832,7 @@ def _plot_locs_connectome(locs, label=None, pdfpath=None, show=True):
         If True (default), display the plot
 
     Returns
-    ----------
+    -------
     results: nilearn display
         plot of electrodes
 
@@ -875,7 +875,7 @@ def _plot_locs_hyp(locs, pdfpath=None, show=True):
         If True (default), display the plot
 
     Returns
-    ----------
+    -------
     results: matplotlib.figure.Figure or hypertools.DataGeometry
         plot of electrodes (whichever the installed hypertools returns)
 
@@ -906,7 +906,7 @@ def _plot_glass_brain(nifti, pdfpath=None, index=0, show=True):
         If True (default), display the plot
 
     Returns
-    ----------
+    -------
     results: nilearn display
         plot data
 
@@ -930,7 +930,7 @@ def _header_to_dict(header):
         The header of an image
 
     Returns
-    ----------
+    -------
     fields : dict
         Header fields as numbers, strings and lists
     """
@@ -977,7 +977,7 @@ def _nifti_to_brain(nifti, mask_file=None):
         keep.  If None, the non-zero voxels of ``nifti`` are used.
 
     Returns
-    ----------
+    -------
     Y : numpy.ndarray
         Volumes by voxels array of data
 
@@ -1026,7 +1026,7 @@ def _weights(locs):
         x, y, z location in (fractional) voxel coordinates
 
     Returns
-    ----------
+    -------
     weight : numpy.ndarray
         3x3x3 array of trilinear weights of the surrounding voxels; index
         (1, 1, 1) is the voxel nearest to the location
@@ -1065,7 +1065,7 @@ def _brain_to_volume(bo, nii_template, antialiasing=False, use_brain_geometry=Tr
         own affine and shape are used in place of the template's.
 
     Returns
-    ----------
+    -------
     data : numpy.ndarray
         3D (single-volume Brain objects made from 3D images) or 4D array
 
@@ -1156,7 +1156,7 @@ def _brain_to_nifti(bo, nii_template, antialiasing=False, use_brain_geometry=Tru
         own affine and shape are used in place of the template's
 
     Returns
-    ----------
+    -------
     results: supereeg.Nifti
         A supereeg nifti image
 
@@ -1195,7 +1195,7 @@ def _brain_to_nifti2(bo, nii_template, antialiasing=True, use_brain_geometry=Tru
         own affine and shape are used in place of the template's
 
     Returns
-    ----------
+    -------
     results: supereeg.Nifti2
         A supereeg NIfTI-2 image
 
@@ -1219,7 +1219,7 @@ def _timestamp():
     Current local time as an ISO 8601 string (independent of the locale)
 
     Returns
-    ----------
+    -------
     stamp : str
         For example ``'2026-12-08T16:17:57-05:00'``
     """
@@ -1240,7 +1240,7 @@ def _locs_from(obj):
         .mo, .nii or .locs file
 
     Returns
-    ----------
+    -------
     locs : numpy.ndarray
         n x 3 array of (x, y, z) coordinates
     """

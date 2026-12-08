@@ -51,7 +51,7 @@ def get_data_dir():
     Directory in which downloaded example data are kept
 
     Returns
-    ----------
+    -------
     path : str
         The value of the ``SUPEREEG_DATA_DIR`` environment variable if it is
         set, otherwise ``~/supereeg_data``
@@ -139,7 +139,7 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
         Brain, Model and Location objects.
 
     Returns
-    ----------
+    -------
     data : supereeg.Nifti, supereeg.Brain, supereeg.Model or supereeg.Location
         Data to be returned (or the value of ``field``)
 
@@ -181,12 +181,12 @@ def _file_type(path):
         A file path
 
     Returns
-    ----------
+    -------
     ftype : 'bo', 'mo', 'locs' or 'nii'
         The type of the file
 
     Raises
-    ----------
+    ------
     ValueError
         If the extension is not one of .bo, .mo, .locs, .nii and .nii.gz
     """
@@ -292,7 +292,7 @@ def _valid_file(path, ftype):
         Expected type
 
     Returns
-    ----------
+    -------
     valid : bool
         False for missing, truncated or corrupt files and for anything that
         is not HDF5 (bo, mo, locs) or NIfTI (nii), such as an HTML page
@@ -315,7 +315,7 @@ def _fetch_example(name):
         A key of ``datadict``
 
     Returns
-    ----------
+    -------
     path : str
         Path of the cached file
     """
@@ -338,7 +338,7 @@ def _load_stream(fileid, timeout=DOWNLOAD_TIMEOUT):
         Connection and read timeouts in seconds
 
     Returns
-    ----------
+    -------
     response : requests.Response
         A streaming response (the caller must close it)
     """
@@ -379,7 +379,7 @@ def _download(name, path, timeout=DOWNLOAD_TIMEOUT):
         Connection and read timeouts in seconds
 
     Raises
-    ----------
+    ------
     DownloadError
         If the download fails or the downloaded file is not a valid HDF5 or
         NIfTI file (``DownloadError`` is a ``ValueError``)
@@ -436,7 +436,7 @@ def _load_file(path, ftype, sample_inds=None, loc_inds=None, field=None):
         Single field to load
 
     Returns
-    ----------
+    -------
     data : object
         A Brain, Model, Nifti or Location object, or the value of ``field``
     """
@@ -485,7 +485,7 @@ def _load_model(path):
         Path of the file
 
     Returns
-    ----------
+    -------
     mo : supereeg.Model
         The Model object
     """
@@ -527,7 +527,7 @@ def _load_slice(fname, sample_inds=None, loc_inds=None):
         Indices of locations you'd like to load in
 
     Returns
-    ----------
+    -------
     data : dict
         Dictionary of contents to pass to brain object
 

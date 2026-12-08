@@ -107,7 +107,7 @@ def best_torch_device():
     Name of the best GPU device available through torch.
 
     Returns
-    ----------
+    -------
     device : str or None
         'cuda', 'mps', or None when torch is unavailable or sees no GPU.
     """
@@ -143,7 +143,7 @@ def get_backend(gpu=False, backend='auto'):
         raise a RuntimeError when it is unavailable.
 
     Returns
-    ----------
+    -------
     backend : NumpyBackend or TorchBackend
     """
     backend = validate_backend(backend)

@@ -95,7 +95,7 @@ class _NiftiMixin:
             Non-negative volume numbers
 
         Returns
-        ----------
+        -------
         data : numpy.ndarray
             4D array holding the requested volumes
         """
@@ -120,14 +120,14 @@ class _NiftiMixin:
             Volume(s) to get.  A 3D image has a single volume, 0.
 
         Returns
-        ----------
+        -------
         nii : supereeg.Nifti
             A 3D image if ``index`` is an integer (also for index 0 of a 3D or
             single-volume 4D image); otherwise a 4D image holding the
             requested volumes in the requested order
 
         Raises
-        ----------
+        ------
         IndexError
             If a volume is out of range
         """
@@ -188,7 +188,7 @@ class _NiftiMixin:
             Spatial interpolation used by nilearn (default: 'linear')
 
         Returns
-        ----------
+        -------
         nii : supereeg.Nifti
             A new, resampled image
         """
@@ -262,7 +262,7 @@ class _NiftiMixin:
             Passed to ``nilearn.plotting.plot_anat``
 
         Returns
-        ----------
+        -------
         results: nilearn display, or list of displays
             plot data
 
@@ -291,7 +291,7 @@ class _NiftiMixin:
             Passed to ``nilearn.plotting.plot_glass_brain``
 
         Returns
-        ----------
+        -------
         results: nilearn display, or list of displays
             plot data
 
@@ -319,7 +319,7 @@ class _NiftiMixin:
             Passed to ``nilearn.plotting.plot_glass_brain``
 
         Returns
-        ----------
+        -------
         results: str
             Path of the gif
 
@@ -356,7 +356,7 @@ class _NiftiMixin:
             Passed to ``supereeg.helpers.make_slices``
 
         Returns
-        ----------
+        -------
         results: str
             Path of the gif
 
@@ -374,7 +374,7 @@ class _NiftiMixin:
         Return locations of voxels
 
         Returns
-        ----------
+        -------
         locs : pandas.DataFrame
             MNI coordinates (x, y, z) of the center of every voxel that is
             non-zero in at least one volume
@@ -395,7 +395,7 @@ class _NiftiMixin:
             ``include_original_locations``, ``rbf_width``, ``match_threshold``)
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain
             Brain object holding the image's data at the new locations.
             (Arbitrary locations do not form a voxel grid; use the Brain
@@ -449,7 +449,7 @@ class Nifti(_NiftiMixin, Nifti1Image):
 
 
     Returns
-    ----------
+    -------
 
     nii : supereeg.Nifti
         Instance of Nifti data class, (nibabel.nifti1.Nifti1Image subclass)
@@ -486,7 +486,7 @@ class Nifti2(_NiftiMixin, Nifti2Image):
 
 
     Returns
-    ----------
+    -------
 
     nii : supereeg.Nifti2
         Instance of Nifti2 data class, (nibabel.nifti2.Nifti2Image subclass)

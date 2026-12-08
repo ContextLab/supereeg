@@ -131,7 +131,7 @@ class Model:
         Meta data
 
     Returns
-    ----------
+    -------
     model : supereeg.Model instance
         A model that can be used to infer timeseries from unknown locations
     """
@@ -287,7 +287,7 @@ class Model:
         Return a deep copy of the model
 
         Returns
-        ----------
+        -------
         model : supereeg.Model
             A model that shares no data with this one
         """
@@ -310,7 +310,7 @@ class Model:
             diagonal) instead of correlations (default: False)
 
         Returns
-        ----------
+        -------
         model : numpy.ndarray
             locations x locations matrix.  Pairs of locations with no data, and
             pairs that are masked out, are 0.
@@ -322,7 +322,7 @@ class Model:
         Returns the locations in the model
 
         Returns
-        ----------
+        -------
         locs : pandas.DataFrame
             MNI coordinates (x, y, z), one row per location
         """
@@ -408,7 +408,7 @@ class Model:
             locations, sorted.
 
         Returns
-        ----------
+        -------
         predictor : supereeg.predictor.Predictor
             ``predictor(Y)`` maps z-scored samples (one sample, or samples x
             observed) to activity at ``predictor.recon_locs``.  Output
@@ -504,7 +504,7 @@ class Model:
             returned location (default: False).
 
         Returns
-        ----------
+        -------
         bo_p : supereeg.Brain
             New brain data object with missing electrode locations filled in;
             its ``label`` marks each location as 'observed' or 'reconstructed'
@@ -585,7 +585,7 @@ class Model:
             Whether to run update in place or return a new model (default True).
 
         Returns
-        ----------
+        -------
         model : supereeg.Model
             A new updated model object (only if inplace is False)
         """
@@ -623,7 +623,7 @@ class Model:
             Object to be added to the current object
 
         Returns
-        ----------
+        -------
         model : supereeg.Model
         """
         return self.update(other, inplace=False)
@@ -642,7 +642,7 @@ class Model:
             Model to be subtracted from the current object
 
         Returns
-        ----------
+        -------
         model : supereeg.Model
         """
         if not isinstance(other, Model):
@@ -692,7 +692,7 @@ class Model:
             If True, indexes in place.
 
         Returns
-        ----------
+        -------
         model : supereeg.Model
             A model of the chosen locations with its numerator, denominator
             and mask sliced accordingly (only if inplace is False).  The
@@ -746,7 +746,7 @@ class Model:
             Passed to seaborn.heatmap
 
         Returns
-        ----------
+        -------
         ax : matplotlib.Axes
             An axes object
         """
@@ -1067,7 +1067,7 @@ def _recover_model(num, denom, z_transform=False, mask=None):
         Entries that are False are 0
 
     Returns
-    ----------
+    -------
     m : numpy.ndarray
     """
     pos, neg = _split_log(num)
