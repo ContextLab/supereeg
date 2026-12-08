@@ -101,6 +101,29 @@ def test_torch_backend_on_cpu_or_gpu_matches_numpy():
     assert be.device in repr(be)
 
 
+def test_torch_float64_device_matches_numpy_closely():
+    # torch on the CPU computes in float64, like a CUDA device does: no float32 allowance
+    from supereeg._lazy import ensure_torch
+    be = TorchBackend(ensure_torch(), 'cpu')
+    assert be.dtype == np.float64 and be.tiny == get_backend().tiny
+    rng = np.random.default_rng(4)
+    src = np.unique(rng.uniform(-30, 30, (15, 3)).round(1), axis=0)
+    tgt = np.vstack((src, rng.uniform(-40, 40, (6, 3)).round(1), [[300., 0., 0.]]))
+    z = rng.standard_normal((15, 15))
+    z = z + z.T
+    num = _to_log_complex(z)
+    weights = _log_rbf(tgt, src, width=20)
+    den = np.log(rng.uniform(1, 3, (15, 15)))
+    den = np.logaddexp(den, den.T)
+    out_t = _blur_corrmat(num.real, num.imag, den, weights[15:], weights, backend=be)
+    out_n = _blur_corrmat(num.real, num.imag, den, weights[15:], weights, backend=get_backend())
+    for t, n in zip(out_t, out_n):
+        both = np.isfinite(t) & np.isfinite(n)
+        assert both.sum() > 100
+        assert np.allclose(t[both], n[both], rtol=1e-9, atol=1e-9)
+    assert np.allclose(be.matmul(z, z), z @ z, atol=1e-10)
+
+
 def test_unavailable_device_is_an_error_or_a_warning():
     import torch
     missing = [d for d, ok in (('cuda', torch.cuda.is_available()), ('mps', torch.backends.mps.is_available()))

@@ -7,12 +7,11 @@ import numpy as np
 import pandas as pd
 
 from ._backend import get_backend, validate_backend
-from ._model_helpers import _r2z, _log_rbf, _blur_corrmat, _near_neighbor, _unique, \
+from ._model_helpers import _r2z, _log_rbf, _blur_corrmat, _near_neighbor, \
     _to_log_complex, _split_log, _join_log, _log_sub, _match_locs, _brain_corrmat, _gp_weights, \
     _preprocess_data, _recon_columns, _zscore_by_session, average_corrmats
 from .predictor import Predictor, _locs_frame
 from .brain import Brain
-from .nifti import Nifti
 from .io import save_dict_to_hdf5
 
 _COMBINE = ('fisher', 'logeuclid', 'riemann')

@@ -145,6 +145,8 @@ def test_log_rbf():
     weights = _log_rbf(locs, locs[:10])
     assert isinstance(weights, np.ndarray)
     assert np.allclose(np.diag(weights), 0)
+    assert weights.shape == (12, 10)
+    assert np.isclose(weights[0, 1], -np.sum((locs[0] - locs[1]) ** 2) / 20)
 
 def test_tal2mni():
     tal_vals = tal2mni(locs)
@@ -158,6 +160,20 @@ def test_reconstruct():
     # recon_test: the reconstructed data (using Model.predict)
     corr_vals = _corr_column(actual_test.values, recon_test.data.values)
     assert np.all(corr_vals[~np.isnan(corr_vals)] <= 1) and np.all(corr_vals[~np.isnan(corr_vals)] >= -1)
+
+    # the observed electrodes come back z-scored within session, so they correlate
+    # perfectly with the truth within each session
+    observed = [i for i, label in enumerate(recon_test.label) if label == 'observed']
+    assert len(observed) == bo.get_locs().shape[0]
+    assert recon_test.label.count('reconstructed') == len(locs) - len(observed)
+    for session in (1, 2):
+        rows = (bo.sessions == session).values
+        z = zscore(bo.get_data().values[rows])
+        assert np.allclose(recon_test.data.values[rows][:, observed], z)
+    # force_update predicts with a copy of the model that includes the patient
+    assert test_model.n_subs == n_subs
+    updated = test_model.update(bo, inplace=False)
+    assert np.allclose(recon_test.data.values, updated.predict(bo, nearest_neighbor=False).data.values)
 
 def test_filter_elecs():
     bo_f = filter_elecs(bo)
@@ -192,6 +208,7 @@ def test_timeseries_recon():
     recon = _timeseries_recon(bo, test_model, 2)
     assert isinstance(recon, np.ndarray)
     assert np.shape(recon)[1] == np.shape(test_model.get_locs())[0]
+    assert np.allclose(recon, test_model.predict(bo).get_data().values)
 
 def test_chunker():
     chunked = _chunker([1,2,3,4,5], 2)
@@ -202,14 +219,20 @@ def test_chunker():
 def test_near_neighbor_auto():
     new_bo = _near_neighbor(bo, test_model, match_threshold='auto')
     assert isinstance(new_bo, se.Brain)
+    # the electrodes already sit on model locations, so nothing moves
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
+    assert np.allclose(new_bo.get_data(), bo.get_data())
 
 def test_near_neighbor_none():
     new_bo = _near_neighbor(bo, test_model, match_threshold=0)
     assert isinstance(new_bo, se.Brain)
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
 
 def test_near_neighbor_int():
     new_bo = _near_neighbor(bo, test_model, match_threshold=10)
     assert isinstance(new_bo, se.Brain)
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
+    assert np.allclose(new_bo.orig_locs, bo.get_locs())
 
 def test_vox_size():
     v_size = _vox_size(test_model.locs)

@@ -1479,6 +1479,21 @@ def test_info_and_plot_data(capsys, tmp_path):
     plt.close('all')
 
 
+def test_plot_borderless_writes_the_matrix(tmp_path):
+    import matplotlib.pyplot as plt
+    from supereeg._model_helpers import _plot_borderless
+    K = Model([make_brain(s, LOCS[:6]) for s in range(2)]).get_model()
+    target = os.path.join(str(tmp_path), 'model.png')
+    fig = _plot_borderless(K, savefile=target, vmin=-1, vmax=1, width=200)
+    assert os.path.getsize(target) > 0
+    mesh = fig.axes[0].collections[0]
+    assert np.allclose(np.asarray(mesh.get_array()).ravel(), K.ravel())
+    assert mesh.get_clim() == (-1.0, 1.0)
+    image = plt.imread(target)
+    assert image.ndim == 3 and image.shape[0] > 100 and image.shape[1] > 100
+    plt.close('all')
+
+
 ###################################
 # other ways of averaging correlation matrices
 ###################################
