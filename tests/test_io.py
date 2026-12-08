@@ -93,7 +93,7 @@ def test_object_array_roundtrip(tmp_path):
     ['observed', 'reconstructed'],
     [[1, 2], [3, [4, (5,)]]],
     {'a': 1, 'b': {'c': [1, 2, (3, 4)], 'd': None}},
-    {1: 'int key', 2.5: 'float key', (1, 2): 'tuple key', 'a/b': 'slash', '': 'empty', True: 'bool'},
+    {1: 'int key', 2.5: 'float key', (1, 2): 'tuple key', 'a/b': 'slash', '': 'empty', False: 'bool'},
     {'__dunder': 1},
     {},
     [np.float32(2.5), np.int8(3)],

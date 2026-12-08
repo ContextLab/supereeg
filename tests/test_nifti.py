@@ -64,7 +64,6 @@ def test_nifti_str():
 # ---------------------------------------------------------------------------
 
 import pytest
-from pathlib import Path
 from nibabel.affines import apply_affine
 from supereeg.nifti import Nifti2
 from supereeg._data_helpers import _nifti_to_brain, _resample_nii

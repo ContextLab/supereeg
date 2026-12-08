@@ -116,7 +116,6 @@ def test_brain_filter():
 # construction
 # ---------------------------------------------------------------------------
 
-from pathlib import Path
 from scipy.stats import kurtosis as sp_kurtosis, zscore as sp_zscore
 from supereeg._data_helpers import _weights
 from supereeg.nifti import Nifti2
