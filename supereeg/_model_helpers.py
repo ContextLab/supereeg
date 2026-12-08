@@ -1,119 +1,103 @@
-from __future__ import division
-from __future__ import print_function
-
-#TODO: there are multiple implementations of functions like _apply_by_file_index.  these should be consolidated into one
-#common function that is used and called multiple times.  In addition, aggregator and transform functions that are used
-#across apply_by_file wrappers should be shared (rather than defined multiple times).  We could also call_apply_by_file_index
-#"groupby" to conform to the pandas style.  e.g. bo.groupby(session) returns a generator whose produces are brain objects
-#each of one session.  we could then use bo.groupby(session).aggregate(xform) to produce a list of objects, where each is
-#comprised of the xform applied to the brain object containing one session worth of data from the original object.
-
+"""
+Math helpers for supereeg models: Fisher transforms, log-space arithmetic,
+radial basis function blurring, location bookkeeping, Gaussian process
+reconstruction weights, and ways of averaging correlation matrices.
+"""
 import copy
-import os
-import numpy.matlib as mat
-import matplotlib.pyplot as plt
-import pandas as pd
-import numpy as np
-import imageio
-import nibabel as nib
-import hypertools as hyp
-import shutil
+import itertools
 import warnings
-from skimage import transform
 
-import io
-from PIL import Image
-
-from nilearn import plotting as ni_plt
-from nilearn import image, datasets
-from nilearn.maskers import NiftiMasker
-from scipy.stats import kurtosis, zscore, pearsonr
-from scipy.spatial.distance import pdist
-from scipy.spatial.distance import cdist
-from scipy.spatial.distance import squareform
-from scipy.special import logsumexp
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
 from scipy import linalg
-from scipy.ndimage.interpolation import zoom
-try:
-    from itertools import zip_longest
-except:
-    from itertools import izip_longest as zip_longest
+from scipy.spatial.distance import cdist
+from scipy.stats import pearsonr
 
+# Largest |Fisher z| that takes part in blurring.  A correlation of exactly
+# +/-1 between two channels has an infinite z; it is kept as is for that pair
+# of locations, but when the model is blurred to *other* locations it counts
+# as arctanh(1 - eps) so that one duplicated channel cannot turn every nearby
+# estimate into +/-1.
+_Z_CAP = float(np.arctanh(1 - np.finfo(float).eps))
+
+
+###################################
+# Fisher transforms and log-space arithmetic
+###################################
 
 def _z2r(z):
     """
-    Function that calculates the inverse Fisher z-transformation
+    Inverse Fisher z-transformation, r = tanh(z)
 
     Parameters
     ----------
-    z : int or ndarray
-        Fishers z transformed correlation value
+    z : scalar, list or ndarray
+        Fisher z-transformed correlation value(s); +/-inf map to +/-1
 
     Returns
     ----------
-    result : int or ndarray
-        Correlation value
+    result : scalar or ndarray
+        Correlation value(s)
 
     """
-    warnings.simplefilter('ignore')
     if isinstance(z, list):
         z = np.array(z)
-    r = (np.exp(2 * z) - 1) / (np.exp(2 * z) + 1)
-    if isinstance(r, np.ndarray):
-        r[np.isinf(z) & (z > 0)] = 1
-        r[np.isinf(z) & (z < 0)] = -1
-    else:
-        if np.isinf(z) & (z > 0):
-            return 1
-        elif np.isinf(z) & (z < 0):
-            return -1
-    return r
+    return np.tanh(z)
 
 
 def _r2z(r):
     """
-    Function that calculates the Fisher z-transformation
+    Fisher z-transformation, z = arctanh(r)
 
     Parameters
     ----------
-    r : int or ndarray
-        Correlation value
+    r : scalar, list or ndarray
+        Correlation value(s).  +/-1 map to +/-inf; values outside [-1, 1]
+        give nan.
 
     Returns
     ----------
-    result : int or ndarray
-        Fishers z transformed correlation value
+    result : scalar or ndarray
+        Fisher z-transformed correlation value(s)
 
     """
-    warnings.simplefilter('ignore')
-    return 0.5 * (np.log(1 + r) - np.log(1 - r))
+    if isinstance(r, list):
+        r = np.array(r)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.arctanh(r)
 
 
 def _log_rbf(to_coords, from_coords, width=20):
     """
-    Radial basis function
+    Log of the radial basis function weights between two sets of coordinates
+
+    The weight between two locations a distance d (in mm) apart is
+    exp(-d**2 / width), so this function returns -d**2 / width.
 
     Parameters
     ----------
-    to_coords : ndarray
-        Series of all coordinates (one per row) - R_full
+    to_coords : ndarray or DataFrame
+        Target coordinates (one per row)
 
-    c : ndarray
-        Series of subject's coordinates (one per row) - R_subj
+    from_coords : ndarray or DataFrame
+        Source coordinates (one per row)
 
     width : positive scalar
-        Radius
+        RBF width (in mm**2); the weight falls to 1/e at d = sqrt(width)
 
     Returns
     ----------
     results : ndarray
-        Matrix of log rbf weights for each subject coordinate for all coordinates
+        to_coords.shape[0] by from_coords.shape[0] matrix of log weights
 
     """
-    assert np.isscalar(width), 'RBF width must be a scalar'
-    assert width > 0, 'RBF width must be positive'
-    weights = -cdist(to_coords, from_coords, metric='euclidean') ** 2 / float(width)
-    return weights
+    if not np.isscalar(width) or isinstance(width, (bool, str)):
+        raise ValueError('RBF width must be a scalar')
+    if not width > 0:
+        raise ValueError('RBF width must be positive')
+    return -cdist(np.asarray(to_coords, dtype=float), np.asarray(from_coords, dtype=float),
+                  metric='sqeuclidean') / float(width)
 
 
 def tal2mni(r):
@@ -129,7 +113,7 @@ def tal2mni(r):
     Returns
     ----------
     results : ndarray
-        Coordinate locations (MNI space)
+        Coordinate locations (MNI space), rounded to 2 decimals
 
     """
 
@@ -145,181 +129,15 @@ def tal2mni(r):
     return np.round(inpoints[0:3, :].T, decimals=2)
 
 
-def _blur_corrmat_cupy(Z, Zp, weights, block_size=1024):
-    import cupy as cp
-    from .kernel import blur
-
-    blur = '#define BLOCKSIZE {0}'.format(block_size) + blur
-    blur_gpu = cp.RawKernel(blur, 'blur')
-    get_maxes = cp.RawKernel(blur, 'arrmax')
-    integrated = cp.RawKernel(blur, 'integrated')
-
-    Z = cp.asarray(Z, cp.float32)
-    Zp = cp.asarray(Zp, cp.float32)
-    weights = cp.asarray(weights, cp.float32)
-    n = weights.shape[0]
-    wtx, wty = np.triu_indices(n, k=1)
-    ktx, kty = np.triu_indices(Z.shape[0], k=1)
-    triu_inds = np.triu_indices(Z.shape[0], k=1)
-    sign_Z_full = cp.sign(Z)
-    sign_Z = sign_Z_full[triu_inds]
-    lzp = cp.log(cp.multiply(sign_Z > 0, Z[triu_inds]))
-    lzn = cp.log(cp.multiply(sign_Z < 0, cp.abs(Z[triu_inds])))
-    wclose = cp.isclose(weights, 0).sum(axis=1)
-    wclose_h = cp.asnumpy(wclose)
-    matches = cp.triu(np.outer(wclose_h, wclose_h)).astype(bool)
-
-    n_wt = len(wtx)
-    n_kt = len(ktx)
-    w_n_rows = cp.int32(weights.shape[0])
-    w_n_cols = cp.int32(weights.shape[1])
-
-    w_gpu = cp.zeros(n_wt, np.float32)
-    kp_gpu = cp.zeros(n_wt, np.float32)
-    kn_gpu = cp.zeros(n_wt, np.float32)
-
-    wtx_gpu = cp.asarray(wtx, cp.int32)
-    wty_gpu = cp.asarray(wty, cp.int32)
-    ktx_gpu = cp.asarray(ktx, cp.int32)
-    kty_gpu = cp.asarray(kty, cp.int32)
-
-    maxes = cp.zeros(n_wt).astype(cp.float32)
-
-    block = (block_size, 1, 1)
-    num_blocks = int(np.ceil(n_wt / block_size))
-    grid = (n_wt, 1, 1)
-
-    get_maxes(grid, block, (weights, maxes, matches, wtx_gpu, wty_gpu, ktx_gpu, kty_gpu, w_n_rows, w_n_cols, n_kt))
-    blur_gpu(grid,block,(lzp, lzn, weights, Zp, wtx_gpu, wty_gpu, ktx_gpu, kty_gpu, kp_gpu, kn_gpu, w_gpu, maxes, w_n_rows, w_n_cols, n_kt))
-    # integrated(grid,block,(lzp,lzn,weights,Zp,wtx_gpu,wty_gpu,ktx_gpu,kty_gpu,kp_gpu,kn_gpu,w_gpu,matches,w_n_rows,w_n_cols,n_kt))
-
-    W  = cp.zeros([n, n])
-    W[wtx, wty] = w_gpu
-
-    K_pos = cp.zeros([n, n])
-    K_pos[wtx, wty] = kp_gpu
-
-    K_neg = cp.zeros([n, n])
-    K_neg[wtx, wty] = kn_gpu
-
-    K_neg = cp.multiply(0+1j, K_neg)
-    K_neg.real[cp.isnan(K_neg)] = 0
-    K = K_pos + K_neg
-
-    return cp.asnumpy(K + K.T), cp.asnumpy(W + W.T)
-
-
-def _blur_corrmat(Z, Zp, weights, gpu):
-    """
-    Gets full correlation matrix
-
-    Parameters
-    ----------
-    Z : Numpy array
-        Subject's Fisher z-transformed correlation matrix
-
-    Zp : Numpy array, Subject's correlation matrix zero padded to the full
-               electrode locations
-
-    weights : Numpy array
-        Weights matrix calculated using _log_rbf function matrix
-
-    Returns
-    ----------
-    numerator : Numpy array
-        Numerator for the expanded correlation matrix
-    denominator : Numpy array
-        Denominator for the expanded correlation matrix
-    """
-    if gpu:
-        return _blur_corrmat_cupy(Z, Zp, weights)
-
-    triu_inds = np.triu_indices(Z.shape[0], k=1)
-
-    #need to do computations separately for positive and negative values
-    sign_Z_full = np.sign(Z)
-    sign_Z = sign_Z_full[triu_inds]
-    logZ_pos = np.log(np.multiply(sign_Z > 0, Z[triu_inds]))
-    logZ_neg = np.log(np.multiply(sign_Z < 0, np.abs(Z[triu_inds])))
-
-    n = weights.shape[0]
-    wtx, wty = np.triu_indices(n, k=1)
-    ktx, kty = np.triu_indices(Z.shape[0], k=1)
-    n_kt = len(ktx)
-
-    K_pos = np.zeros([n, n])
-    K_neg = np.zeros([n, n])
-    W = np.zeros([n, n])
-
-    wclose = np.isclose(weights, 0).sum(axis=1)
-    matches = np.triu(np.outer(wclose, wclose)).astype(bool)
-
-    for x, y in zip(wtx, wty):
-        xweights = weights[x, :]
-        yweights = weights[y, :]
-
-        if matches[x,y]:
-            Z_match_val = Zp[x, y]
-            W[x, y] = 0.
-            if Z_match_val > 0:
-                K_pos[x, y] = np.log(Z_match_val)
-                K_neg[x, y] = -np.inf
-            else:
-                K_pos[x, y] = -np.inf
-                K_neg[x, y] = np.log(np.abs(Z_match_val))
-            continue
-
-        next_weights = xweights[ktx] + yweights[kty]
-        m = np.max(next_weights)
-        if not np.isfinite(m): m = 0
-        W[x, y] = np.log(np.sum(np.exp(next_weights - m))) + m
-        K_pos[x, y] = np.log(np.sum(np.exp(logZ_pos + next_weights - m))) + m
-        K_neg[x, y] = np.log(np.sum(np.exp(logZ_neg + next_weights - m))) + m
-
-
-    #turn K_neg into complex numbers.  Where K_neg is infinite, this results in nans for the real number parts, so we'll
-    #set any nans in K_neg.real to 0
-    #TODO: the next lines are redundant with code in _to_log_complex; consolidate
-    K_neg = np.multiply(0+1j, K_neg)
-    K_neg.real[np.isnan(K_neg)] = 0
-    K = K_pos + K_neg
-
-    return K + K.T, W + W.T
-
-
-def _zero_pad_corrmat(Z, locs, _full_locs):
-    '''
-    Expand a subject's correlation matrix to the full electrode locations by
-    zero padding (currently) unknown correlations.  This function helps
-    vectorize _blurr_corrmat's model expansion.
-
-    Parameters
-    ----------
-    Z : Numpy array, Subject's Fisher z-transformed correlation matrix
-
-    locs : numpy array, Subject's electrode locations
-
-    full_locs : Pandas DataFrame, all Subject's electrode locations
-
-    Returns
-    -------
-    Z_padded : Numpy array, Subject's correlation matrix zero padded to the full
-               electrode locations
-    '''
-    full_locs = pd.DataFrame(_full_locs, columns=list('xyz'))
-    n = full_locs.shape[0]
-    Z_padded = np.zeros([n, n])
-    idxs = full_locs.reset_index().merge(locs.reset_index(), on=list('xyz'))
-    known_idxs = idxs['index_x'].values
-    locs_idxs = idxs['index_y'].values
-    Z_padded[np.ix_(known_idxs, known_idxs)] = Z[np.ix_(locs_idxs, locs_idxs)]
-    return Z_padded
-
-
 def _to_log_complex(X):
     """
-    Compute the log of the given numpy array.  Store all positive members of the original array in the real component of
-    the result and all negative members of the original array in the complex component of the result.
+    Compute the log of a real array that has both positive and negative entries.
+
+    The log of the positive entries is stored in the real component of the
+    result and the log of the absolute value of the negative entries in the
+    imaginary component; a component that has nothing to store is -inf.
+    +inf and -inf are kept (as +inf in the matching component); NaN entries
+    are treated as 0.
 
     Parameters
     ----------
@@ -327,70 +145,393 @@ def _to_log_complex(X):
 
     Returns
     ----------
-    log_X_complex : The log of X, stored as complex numbers to keep track of the positive and negative parts
+    log_X_complex : complex128 array, the log of X
     """
-    warnings.simplefilter('ignore')
-
-    signX = np.sign(X)
-
-    posX = np.log(np.multiply(signX > 0, X))
-    posX[np.isnan(posX)] = 0
-
-    negX = np.log(np.abs(np.multiply(signX < 0, X)))
-    negX = np.multiply(0 + 1j, negX)
-    negX.real[np.isnan(negX.real)] = 0
-
-    return posX + negX
+    X = np.asarray(X, dtype=np.float64)
+    out = np.empty(X.shape, dtype=np.complex128)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        out.real = np.log(np.where(X > 0, X, 0.0))
+        out.imag = np.log(np.where(X < 0, -X, 0.0))
+    return out
 
 
 def _to_exp_real(C):
     """
-    Inverse of _to_log_complex
+    Inverse of _to_log_complex: exp(C.real) - exp(C.imag) for a complex array,
+    exp(C) for a real one.
     """
-    posX = np.exp(C.real)
-    if np.any(np.iscomplex(C)):
-        negX = np.exp(C.imag)
-        return posX - negX
-    else:
-        return posX
+    C = np.asarray(C)
+    with np.errstate(over='ignore', invalid='ignore'):
+        if np.iscomplexobj(C):
+            return np.exp(C.real) - np.exp(C.imag)
+        return np.exp(C)
 
 
-def _logsubexp(x,y):
+def _split_log(C):
+    """Log positive part and log negative part of a log-space array (real arrays have no negative part)."""
+    C = np.asarray(C)
+    if np.iscomplexobj(C):
+        return C.real, C.imag
+    return C, np.full(C.shape, -np.inf)
+
+
+def _join_log(pos, neg):
+    """Pack a log positive part and a log negative part into one complex128 array."""
+    out = np.empty(np.shape(pos), dtype=np.complex128)
+    out.real = pos
+    out.imag = neg
+    return out
+
+
+def _log_sub(a, b):
+    """
+    log(exp(a) - exp(b)), elementwise, where a > b; -inf elsewhere.
+    """
+    a = np.asarray(a, dtype=np.float64)
+    b = np.asarray(b, dtype=np.float64)
+    with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+        out = a + np.log(-np.expm1(b - a))
+    return np.where(a > b, out, -np.inf)
+
+
+def _logsubexp(x, y):
     """
     Subtracts logged arrays
+
     Parameters
     ----------
     x : Numpy array
         Log complex array
     y : Numpy array
-        Log complex array
+        Log complex array (or a real array holding the log of positive values)
+
     Returns
     ----------
     z : Numpy array
-        Returns log complex array of x-y
+        Log complex array of exp(x) - exp(y), each entry holding either a
+        positive or a negative part
     """
-    if np.any(np.iscomplex(y)):
-        y = _to_exp_real(y)
+    xp, xn = _split_log(x)
+    yp, yn = _split_log(y)
+    pos = np.logaddexp(xp, yn)
+    neg = np.logaddexp(xn, yp)
+    return _join_log(_log_sub(pos, neg), _log_sub(neg, pos))
+
+
+def _lse(X, axis):
+    """log(sum(exp(X))) along an axis; -inf where every term is -inf."""
+    mx = np.max(X, axis=axis, keepdims=True)
+    mx = np.where(np.isfinite(mx), mx, 0.0)
+    with np.errstate(divide='ignore'):
+        return np.log(np.sum(np.exp(X - mx), axis=axis)) + np.squeeze(mx, axis=axis)
+
+
+###################################
+# blurring a correlation model to new locations
+###################################
+
+def _prepare_sources(pos, neg, den, mask=None):
+    """
+    Log-space source matrices as they enter a blur: the diagonal, pairs with no
+    weight and masked pairs contribute nothing, and infinite Fisher z values are
+    capped at _Z_CAP.
+    """
+    pos = np.array(pos, dtype=np.float64)
+    neg = np.array(neg, dtype=np.float64)
+    den = np.array(den, dtype=np.float64)
+    drop = np.eye(den.shape[0], dtype=bool) | ~np.isfinite(den)
+    if mask is not None:
+        drop |= ~np.asarray(mask, dtype=bool)
+    cap = np.log(_Z_CAP) + np.where(np.isfinite(den), den, 0.0)
+    pos = np.where(np.isposinf(pos), cap, pos)
+    neg = np.where(np.isposinf(neg), cap, neg)
+    pos[drop | np.isnan(pos)] = -np.inf
+    neg[drop | np.isnan(neg)] = -np.inf
+    den[drop] = -np.inf
+    return pos, neg, den
+
+
+def _balance_sources(ld, iterations=8):
+    """
+    Per-source offsets c that even out a log-space matrix: ld[i, j] - c[i] - c[j]
+    has row maxima near 0.  A model that was blurred before has denominators
+    spanning hundreds of log units, mostly as a sum of a row and a column term;
+    taking those terms out keeps the linear-space matrix products of
+    _blur_corrmat within floating point range.
+    """
+    c = np.zeros(ld.shape[0])
+    for _ in range(iterations):
+        with np.errstate(invalid='ignore'):
+            r = np.max(ld - c[:, None] - c[None, :], axis=1)
+        r[~np.isfinite(r)] = 0
+        if np.max(np.abs(r)) < 1:
+            break
+        c += 0.5 * r
+    return c
+
+
+def _blur_rows_exact(mats, w_row, w_cols, block=2 ** 21):
+    """
+    One row of the blur, entirely in log space.
+
+    For each log-space source matrix M returns, for every target y in w_cols,
+    log(sum_ij exp(w_row[i] + w_cols[y, j] + M[i, j])).
+    """
+    m = w_row.shape[0]
+    cstep = max(1, block // max(m, 1))
+    out = []
+    for M in mats:
+        inner = np.empty(m)
+        for c in range(0, m, cstep):
+            inner[c:c + cstep] = _lse(M[:, c:c + cstep] + w_row[:, None], axis=0)
+        res = np.empty(w_cols.shape[0])
+        for c in range(0, w_cols.shape[0], cstep):
+            res[c:c + cstep] = _lse(w_cols[c:c + cstep] + inner[None, :], axis=1)
+        out.append(res)
+    return out
+
+
+def _blur_corrmat(pos, neg, den, weights_new, weights_all, backend=None, mask=None, skip=None):
+    """
+    Blur a correlation model out to new locations.
+
+    The model is held as a summed Fisher-z numerator N (stored as the logs of
+    its positive and negative parts) and a summed weight D (stored as its
+    log), both locations x locations.  For a new location x and any target
+    location y, the blurred numerator and denominator are sums over all
+    ordered pairs of distinct source locations i != j,
+
+        N'[x, y] = sum_{i != j} w[x, i] * w[y, j] * N[i, j]
+        D'[x, y] = sum_{i != j} w[x, i] * w[y, j] * D[i, j]
+
+    where w are the radial basis function weights.  Blurring N and D
+    separately keeps the number of subjects behind each source entry.  The
+    sums are computed as matrix products of weights normalized by their row
+    maxima (after taking per-source scale factors out of N and D); any entry
+    whose normalized denominator falls below the backend's precision
+    threshold (targets far from every source) is recomputed in log space, so
+    no entry underflows to 0/0.
+
+    Parameters
+    ----------
+    pos, neg : ndarray
+        sources x sources: log of the positive and of the negative part of
+        the numerator
+
+    den : ndarray
+        sources x sources: log of the denominator
+
+    weights_new : ndarray
+        new x sources log RBF weights (see _log_rbf) of the targets to compute
+
+    weights_all : ndarray
+        targets x sources log RBF weights of every target location
+
+    backend : backend object from supereeg._backend, optional
+        Where to compute the matrix products (default: numpy)
+
+    mask : ndarray of bool, optional
+        sources x sources; pairs that are False contribute nothing
+
+    skip : ndarray of int, optional
+        For each new target, the column (index into the targets) of that same
+        location; that entry is not checked for precision (default: none)
+
+    Returns
+    ----------
+    pos, neg, den : ndarray
+        new x targets log-space rows of the blurred numerator parts and
+        denominator
+    """
+    if backend is None:
+        from ._backend import get_backend
+        backend = get_backend()
+
+    lp, ln, ld = _prepare_sources(pos, neg, den, mask)
+    weights_new = np.asarray(weights_new, dtype=np.float64)
+    weights_all = np.asarray(weights_all, dtype=np.float64)
+    k, n = weights_new.shape[0], weights_all.shape[0]
+
+    if not np.any(np.isfinite(ld)) or k == 0 or n == 0:
+        empty = np.full((k, n), -np.inf)
+        return empty, empty.copy(), empty.copy()
+
+    # exp(M[i, j]) = exp(c[i]) * exp(M[i, j] - c[i] - c[j]) * exp(c[j]): the offsets c
+    # move into the weights, and each row of weights is normalized by its maximum
+    finite = ld[np.isfinite(ld)]
+    if finite.max() - finite.min() > backend.balance_range:
+        c = _balance_sources(ld)
     else:
-        y = np.exp(y)
-    sub_log = _to_log_complex(x)
-    neg_y_log = _to_log_complex(-y)
-    sub_log.real = np.logaddexp(x.real, neg_y_log.real)
-    sub_log.imag = np.logaddexp(x.imag, neg_y_log.imag)
-    return sub_log
+        c = np.full(ld.shape[0], finite.max() / 2)
+    scaled_new = weights_new + c[None, :]
+    scaled_all = weights_all + c[None, :]
+    a_new = np.max(scaled_new, axis=1, keepdims=True)
+    a_all = np.max(scaled_all, axis=1, keepdims=True)
+    with np.errstate(under='ignore', over='ignore', invalid='ignore'):
+        A_new = np.exp(scaled_new - a_new)
+        A_all = np.exp(scaled_all - a_all)
+        mats = [np.exp(M - c[:, None] - c[None, :]) for M in (lp, ln, ld)]
+    P, Q, E = backend.sandwich(A_new, mats, A_all)
+
+    shift = a_new + a_all.T
+    with np.errstate(divide='ignore', invalid='ignore'):
+        out = [np.log(np.where(X > 0, X, 0.0)) + shift for X in (P, Q, E)]
+
+    # entries that the linear-space products cannot resolve are redone in log space
+    bad = ~(E > backend.tiny)
+    if skip is not None:
+        bad[np.arange(k), np.asarray(skip)] = False
+    for x in np.flatnonzero(bad.any(axis=1)):
+        cols = np.flatnonzero(bad[x])
+        exact = _blur_rows_exact((lp, ln, ld), weights_new[x], weights_all[cols])
+        for o, e in zip(out, exact):
+            o[x, cols] = e
+    return out[0], out[1], out[2]
 
 
-def _fill_upper_triangle(M, value):
-    upper_tri = np.copy(M)
-    upper_tri[np.triu_indices(upper_tri.shape[0], 1)] = value
-    np.fill_diagonal(upper_tri, value)
-    return upper_tri
+###################################
+# z-scoring and correlations by session
+###################################
+
+def _zscore_by_session(data, sessions, columns=None, return_scale=False):
+    """
+    Z-score each column within each session, leaving the rows where they are.
+
+    Parameters
+    ----------
+    data : ndarray
+        samples x channels
+
+    sessions : array-like
+        Session label of each sample (sessions need not be contiguous)
+
+    columns : array-like of int or bool, optional
+        Columns to z-score (default: all); other columns are copied
+
+    return_scale : bool
+        If True also return, for every column, the pooled standard deviation
+        that the column was divided by: sqrt(sum_s n_s * sd_s**2 / sum_s n_s)
+        over sessions s (1 for columns that were not z-scored)
+
+    Returns
+    ----------
+    z : ndarray
+        The z-scored data (float64).  A column that is constant within a
+        session is set to 0 there.
+    """
+    out = np.array(data, dtype=np.float64)
+    if out.ndim != 2:
+        raise ValueError('data must be a samples by channels array')
+    sessions = np.asarray(sessions).ravel()
+    if sessions.shape[0] != out.shape[0]:
+        raise ValueError('need one session label per sample')
+    cols = np.arange(out.shape[1]) if columns is None else np.arange(out.shape[1])[np.asarray(columns)]
+    pooled = np.zeros(len(cols))
+    for s in pd.unique(sessions):
+        rows = np.flatnonzero(sessions == s)
+        x = out[np.ix_(rows, cols)]
+        sd = x.std(axis=0)
+        out[np.ix_(rows, cols)] = (x - x.mean(axis=0)) / np.where(sd > 0, sd, 1.0)
+        pooled += len(rows) * sd ** 2
+    if return_scale:
+        scale = np.ones(out.shape[1])
+        scale[cols] = np.sqrt(pooled / max(out.shape[0], 1))
+        return out, scale
+    return out
+
+
+def _brain_corrmat(bo):
+    """
+    Correlation matrix of a Brain object, averaged over its sessions.
+
+    Each session's correlation matrix is Fisher z-transformed and weighted by
+    its number of samples (so no sample rate is needed).  Sessions with fewer
+    than two samples are skipped.  Entries that cannot be estimated (for
+    example a channel that is constant within every session) are NaN.
+
+    Parameters
+    ----------
+    bo : Brain object
+
+    Returns
+    ----------
+    results : ndarray
+        electrodes x electrodes correlation matrix with a unit diagonal
+    """
+    X = np.asarray(bo.get_data().values, dtype=np.float64)
+    sessions = np.asarray(bo.sessions).ravel()
+    n = X.shape[1]
+    num = np.zeros((n, n))
+    den = np.zeros((n, n))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        for s in pd.unique(sessions):
+            x = X[sessions == s]
+            if x.shape[0] < 2:
+                continue
+            x = x - x.mean(axis=0)
+            norm = np.sqrt((x ** 2).sum(axis=0))
+            r = (x.T @ x) / np.outer(norm, norm)
+            z = np.arctanh(np.clip(r, -1, 1))
+            ok = ~np.isnan(z)
+            num[ok] += x.shape[0] * z[ok]
+            den[ok] += x.shape[0]
+        R = np.tanh(num / den)
+    np.fill_diagonal(R, 1)
+    return R
+
+
+###################################
+# Gaussian process reconstruction
+###################################
+
+def _gp_weights(Kaa, Kba):
+    """
+    Weights and posterior variance of the Gaussian process conditional mean.
+
+    Parameters
+    ----------
+    Kaa : ndarray
+        observed x observed correlations
+
+    Kba : ndarray
+        reconstructed x observed correlations
+
+    Returns
+    ----------
+    weights : ndarray
+        reconstructed x observed matrix Kba pinv(Kaa); the reconstruction of
+        z-scored samples Y (samples x observed) is Y @ weights.T
+
+    post_var : ndarray
+        1 - diag(Kba pinv(Kaa) Kab), one value per reconstructed location
+
+    Notes
+    ----------
+    The pseudo-inverse comes from a float64 eigendecomposition of Kaa on the
+    CPU; eigenvalues smaller in magnitude than 10 * n * eps * (the largest)
+    are treated as zero, which keeps the reconstruction exact for
+    rank-deficient data.
+    """
+    Kaa = np.asarray(Kaa, dtype=np.float64)
+    Kba = np.asarray(Kba, dtype=np.float64)
+    if Kaa.shape[0] == 0 or Kba.shape[0] == 0:
+        return np.zeros(Kba.shape), np.ones(Kba.shape[0])
+    w, V = np.linalg.eigh((Kaa + Kaa.T) / 2)
+    tol = 10 * Kaa.shape[0] * np.finfo(float).eps * np.max(np.abs(w))
+    keep = np.abs(w) > tol
+    inv = np.zeros_like(w)
+    inv[keep] = 1.0 / w[keep]
+    weights = ((Kba @ V) * inv) @ V.T
+    post_var = 1 - np.einsum('ij,ij->i', weights, Kba)
+    return weights, post_var
 
 
 def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_inds=None):
     """
-    Reconstruction done by chunking by session
-        Parameters
+    Reconstruct activity at the locations of a model that already contains
+    the locations of the brain object (see Model.predict for the general case).
+
+    Parameters
     ----------
     bo : Brain object
         Data to be reconstructed
@@ -399,88 +540,54 @@ def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_i
         Model to base the reconstructions on
 
     chunk_size : int
-        Size to break data into
+        Number of samples reconstructed at a time
 
-    recon_at_loc: list
-        Indexes for estimated location in average matrix (location in unknown_inds)
+    preprocess : 'zscore' or None
+        If 'zscore', z-score each channel within each session first
+
+    recon_loc_inds : list of int, optional
+        Indices (into the model locations that are not in the brain object) of
+        the locations to return
 
     Returns
     ----------
     results : ndarray
-        Compiled reconstructed timeseries
+        samples x locations array: all model locations, or only the
+        reconstructed locations picked by recon_loc_inds.  Each column is
+        z-scored within session.
     """
-    if preprocess==None:
-        data = bo.get_data().values
-    elif preprocess=='zscore':
-        if bo.data.shape[0]<3:
+    data = _preprocess_data(bo, preprocess)
+    predictor = mo.get_predictor(bo.get_locs(), recon_locs=mo.get_locs())
+    if recon_loc_inds is not None:
+        predictor = predictor.subset(_recon_columns(predictor, recon_loc_inds))
+    out = predictor.predict(data, chunk_size=chunk_size)
+    return _zscore_by_session(out, bo.sessions.values, columns=predictor.labels == 'reconstructed')
+
+
+def _preprocess_data(bo, preprocess='zscore'):
+    """Data of a Brain object as a float64 array, z-scored within session if preprocess is 'zscore'."""
+    data = np.asarray(bo.get_data().values, dtype=np.float64)
+    if preprocess is None:
+        return data
+    if preprocess == 'zscore':
+        if data.shape[0] < 3:
             warnings.warn('Not enough samples to zscore so it will be skipped.'
-            ' Note that this will cause problems if your data are not already '
-            'zscored.')
-            data = bo.get_data().values
-        else:
-            data = bo.get_zscore_data()
-    else:
-        raise('Unsupported preprocessing option: ' + preprocess)
-
-    brain_locs_in_model = _count_overlapping(mo.get_locs(), bo.get_locs())
-    model_locs_in_brain = _count_overlapping(bo.get_locs(), mo.get_locs())
-
-    if np.all(model_locs_in_brain):
-        #if the model contains all of the locations (or fewer) than what are in the brain object, no reconstructions
-        #are needed
-        return data[:, brain_locs_in_model]
-
-    #otherwise, we'll need to do some work
-    Z = mo.get_model(z_transform=True)
-    if ~np.any(brain_locs_in_model):
-        #if none of the brain locations are in the model, we need to blur out the model to match up with the
-        # locations in the brain object
-        ### isnt this bypassed in the set_locs??
-        combined_locs = np.vstack((bo.get_locs(), mo.get_locs()))
-        model_locs_in_brain = [False]*bo.get_locs().shape[0]
-        model_locs_in_brain.extend([True]*mo.get_locs().shape[0])
-
-        rbf_weights = _log_rbf(combined_locs, mo.get_locs())
-
-        from .model import _recover_model #deferred import to remove circular dependency
-        Z = _recover_model(*_blur_corrmat(Z, rbf_weights, mo.gpu), z_transform=True)
+                          ' Note that this will cause problems if your data are not already '
+                          'zscored.')
+            return data
+        return _zscore_by_session(data, bo.sessions.values)
+    raise ValueError('Unsupported preprocessing option: ' + str(preprocess))
 
 
-    K = _z2r(Z)
-
-    known_inds, unknown_inds = known_unknown(mo.get_locs().values, bo.get_locs().values,
-                                                  bo.get_locs().values)
-    Kaa = K[known_inds, :][:, known_inds]
-    Kaa_inv = np.linalg.pinv(Kaa)
-
-    Kba = K[unknown_inds, :][:, known_inds]
-
-    sessions = bo.sessions.unique()
-    filter_chunks = []
-    chunks = [np.array(i) for session in sessions for i in _chunker(bo.sessions[bo.sessions == session].index.tolist(), chunk_size)]
-    for i in chunks:
-        filter_chunks.append([x for x in i if x is not None])
-    chunks=None
-
-
-    if recon_loc_inds:
-        combined_data = np.zeros((data.shape[0], len(recon_loc_inds)), dtype=data.dtype)
-
-        for x in filter_chunks:
-            try:
-                combined_data[x,range(len(recon_loc_inds))] = _reconstruct_activity(data[x, :], Kba, Kaa_inv, recon_loc_inds=recon_loc_inds)
-            except:
-                print('issue with chunksize: ' + str(x))
-    else:
-        combined_data = np.zeros((data.shape[0], K.shape[0]), dtype=data.dtype)
-        combined_data[:, unknown_inds] = np.vstack(list(map(lambda x: _reconstruct_activity(data[x, :], Kba, Kaa_inv),
-                                                            filter_chunks)))
-        combined_data[:, known_inds] = data
-
-    for s in sessions:
-        combined_data[bo.sessions==s, :] = zscore(combined_data[bo.sessions==s, :])
-
-    return combined_data
+def _recon_columns(predictor, recon_loc_inds):
+    """Columns of a predictor's output picked by indices into its reconstructed locations."""
+    recon = np.flatnonzero(predictor.labels == 'reconstructed')
+    inds = np.atleast_1d(np.asarray(recon_loc_inds, dtype=int))
+    if inds.ndim != 1:
+        raise ValueError('recon_loc_inds must be an index or a list of indices')
+    if inds.size and (inds.max() >= len(recon) or inds.min() < -len(recon)):
+        raise IndexError('recon_loc_inds out of range: there are %d reconstructed locations' % len(recon))
+    return recon[inds]
 
 
 def _chunker(iterable, chunksize, fillvalue=None):
@@ -495,19 +602,17 @@ def _chunker(iterable, chunksize, fillvalue=None):
     chunksize : int
         Size to break down
 
+    fillvalue : object
+        Value used to pad the last chunk
+
     Returns
     ----------
-    results : ndarray
+    results : list of tuples
         Chunked timeseries
 
     """
-    try:
-        from itertools import zip_longest as zip_longest
-    except:
-        from itertools import izip_longest as zip_longest
-
     args = [iter(iterable)] * chunksize
-    return list(zip_longest(*args, fillvalue=fillvalue))
+    return list(itertools.zip_longest(*args, fillvalue=fillvalue))
 
 
 def _reconstruct_activity(Y, Kba, Kaa_inv, recon_loc_inds=None):
@@ -517,27 +622,29 @@ def _reconstruct_activity(Y, Kba, Kaa_inv, recon_loc_inds=None):
     Parameters
     ----------
     Y : numpy array
-        brain object with zscored data
+        samples x observed locations, z-scored
 
     Kba : correlation matrix (unknown to known)
 
     Kaa_inv : inverse correlation matrix (known to known)
 
-    zscore = False
+    recon_loc_inds : list of int, optional
+        Indices of the unknown locations to return (default: all)
 
     Returns
     ----------
     results : ndarray
-        Reconstructed timeseries
+        samples x unknown locations reconstructed timeseries
 
     """
-    if recon_loc_inds:
-        return np.squeeze(np.dot(np.dot(Kba, Kaa_inv), Y.T).T)[:, recon_loc_inds[0]]
-    else:
-        return np.dot(np.dot(Kba, Kaa_inv), Y.T).T
+    weights = np.dot(Kba, Kaa_inv)
+    if recon_loc_inds is not None:
+        weights = weights[np.atleast_1d(np.asarray(recon_loc_inds, dtype=int)), :]
+    return np.dot(np.atleast_2d(Y), weights.T)
 
 
 def _corr_column(X, Y):
+    """Correlation between each column of X and the matching column of Y."""
     return np.array([pearsonr(x, y)[0] for x, y in zip(X.T, Y.T)])
 
 
@@ -563,10 +670,25 @@ def model_compile(data):
     return m
 
 
-def _near_neighbor(bo, mo, match_threshold='auto'): #TODO: should this be part of bo.get_locs() or Brain.__init__, or possibly model.__init__?
+def _max_voxel_dim(locs, default=3.0):
     """
-    Finds the nearest voxel for each subject's electrode location and uses
-    that as revised electrodes location matrix in the prediction.
+    Largest voxel dimension of a grid of locations: along each axis the voxel
+    size is the smallest gap between distinct coordinates (``default`` when
+    there is only one coordinate), and the largest of the three is returned.
+    """
+    sizes = []
+    for column in np.asarray(locs, dtype=np.float64).T:
+        gaps = np.diff(np.unique(column))
+        sizes.append(gaps.min() if gaps.size else default)
+    return float(max(sizes)) if sizes else float(default)
+
+
+def _near_neighbor(bo, mo, match_threshold='auto'):
+    """
+    Finds the nearest model location for each of a subject's electrode
+    locations and uses those as the electrode locations in the prediction.
+
+    Electrodes are matched one to one, closest pairs first.
 
     Parameters
     ----------
@@ -582,48 +704,72 @@ def _near_neighbor(bo, mo, match_threshold='auto'): #TODO: should this be part o
 
         options:
 
-        match_threshold = 'auto' : include only nearest neighbor if falls within one voxel distance
+        match_threshold = 'auto' : include only nearest neighbors that fall within one voxel
+        (the largest voxel dimension of the model locations) of the electrode
 
-        match_threshold =  0 :set nearest_neighbor = False and proceed (only exact matches will be used)
+        match_threshold =  0 : leave the brain object as it is (only exact matches will be used)
 
-        match_threshold = None use best match and don't check (even if far away)
+        match_threshold = None : use best match and don't check (even if far away)
 
-        match_threshold > 0 : include only nearest neighbor that are within given distance
+        match_threshold > 0 : include only nearest neighbors that are within the given
+        Euclidean distance (in mm)
 
     Returns
     ----------
     bo : Brain object
-        A new updated brain object
+        A new brain object whose locations are model locations; the original
+        locations of the electrodes it keeps are in its ``orig_locs`` attribute.
 
     """
+    from .brain import Brain
 
-    nbo = copy.deepcopy(bo) #FIXME: copying is expensive...
-    nbo.orig_locs = nbo.locs
-    d = cdist(nbo.locs, mo.locs, metric='Euclidean')
-    for i in range(len(nbo.locs)):
-        min_ind = list(zip(*np.where(d == d.min())))[0]
-        nbo.locs.iloc[min_ind[0], :] = mo.locs.iloc[min_ind[1], :]
-        d[min_ind[0]] = np.inf
-        d[:, min_ind[1]] = np.inf
-    if match_threshold != 0 and match_threshold is not None:
+    if match_threshold is not None and not isinstance(match_threshold, str):
+        if match_threshold == 0:
+            return bo
+        if match_threshold < 0:
+            raise ValueError('Negative Euclidean distances are not allowed')
+    elif isinstance(match_threshold, str) and match_threshold != 'auto':
+        raise ValueError("match_threshold must be 'auto', None or a non-negative number")
 
-        if match_threshold == 'auto':
-            from ._data_helpers import _vox_size  # deferred: _data_helpers imports this module
-            v_size = _vox_size(mo.locs)
-            thresh_bool = abs(nbo.locs - bo.locs) > v_size
-            thresh_bool = thresh_bool.any(axis=1).to_numpy().ravel()
-        else:
-            thresh_bool = abs(nbo.locs - bo.locs) > match_threshold
-            thresh_bool = thresh_bool.any(axis=1).to_numpy().ravel()
-            assert match_threshold > 0, 'Negative Euclidean distances are not allowed'
-        nbo.data = nbo.data.loc[:, ~thresh_bool]
-        nbo.locs = nbo.locs.loc[~thresh_bool, :]
-        nbo.n_elecs = nbo.data.shape[1]
-        nbo.kurtosis = nbo.kurtosis[~thresh_bool]
-        return nbo
+    locs = np.asarray(bo.get_locs().values, dtype=np.float64)
+    mo_locs = np.asarray(mo.get_locs().values, dtype=np.float64)
+    d = cdist(locs, mo_locs, metric='euclidean')
+    new_locs = locs.copy()
+    dist = np.full(locs.shape[0], np.inf)
+    work = d.copy()
+    for _ in range(min(d.shape)):
+        i, j = np.unravel_index(np.argmin(work), work.shape)
+        if not np.isfinite(work[i, j]):
+            break
+        new_locs[i] = mo_locs[j]
+        dist[i] = d[i, j]
+        work[i, :] = np.inf
+        work[:, j] = np.inf
+
+    if match_threshold is None:
+        keep = np.isfinite(dist)
+    elif isinstance(match_threshold, str):
+        keep = dist <= _max_voxel_dim(mo_locs)
     else:
-        return nbo
+        keep = dist <= match_threshold
+    if not np.any(keep):
+        raise ValueError('No electrode is within the match threshold of a model location')
 
+    labels = getattr(bo, 'label', None)
+    if labels is not None and len(labels) == len(bo.locs):
+        labels = list(np.asarray(labels)[np.asarray(bo.filter_inds).ravel()][keep])
+    else:
+        labels = None
+    nbo = Brain(data=np.asarray(bo.get_data().values)[:, keep], locs=new_locs[keep],
+                sessions=bo.sessions, sample_rate=bo.sample_rate, meta=copy.copy(bo.meta),
+                label=labels, filter=None)
+    nbo.orig_locs = pd.DataFrame(locs[keep], columns=['x', 'y', 'z'])
+    return nbo
+
+
+###################################
+# sets of locations
+###################################
 
 def _unique(X):
     """
@@ -637,7 +783,7 @@ def _unique(X):
     ----------
     unique_X : the sorted unique rows of X
 
-    unique_inds : the indices of X such that X[unique_inds, :] == X (or X.iloc[unique_inds] == X)
+    unique_inds : the indices of X such that X[unique_inds, :] == unique_X (or X.iloc[unique_inds] == unique_X)
     """
     if X is None:
         return None, []
@@ -653,13 +799,12 @@ def _unique(X):
     if dataframe:
         uX = pd.DataFrame(data=uX, columns=columns, index=np.arange(len(inds)))
 
-
     return uX, inds
 
 
-def _union(X, Y): #TODO: add test for _union
+def _union(X, Y):
     """
-    Wrapper for np.vstack and pd.vstack that returns unique locations
+    Stack two sets of locations and return the sorted unique rows
 
     Parameters
     ----------
@@ -670,7 +815,7 @@ def _union(X, Y): #TODO: add test for _union
     Returns
     ----------
     XY: the unique values of X and Y stacked together in the same format.  If either X or Y is a dataframe, then XY
-        is a dataframe with the same columsn.  Otherwise XY is a numpy array.
+        is a dataframe with the same columns.  Otherwise XY is a numpy array.
     """
 
     if X is None:
@@ -693,28 +838,56 @@ def _union(X, Y): #TODO: add test for _union
 
     assert X.shape[1] == Y.shape[1], 'Input data must have the same number of columns'
 
-    XY = np.vstack((X, Y))
-    XY_unique, tmp = _unique(XY)
+    XY_unique, tmp = _unique(np.vstack((X, Y)))
 
     if dataframeX or dataframeY:
-        if dataframeX:
-            columns = columnsX
-        else:
-            columns = columnsY
+        columns = columnsX if dataframeX else columnsY
         return pd.DataFrame(data=XY_unique, columns=columns, index=np.arange(XY_unique.shape[0]))
-    else:
-        return XY
+    return XY_unique
 
 
-def _empty(X): #TODO: ad test for _empty
+def _empty(X):
     """
     Return true if X is None or if any element of X.shape is 0
     """
 
     if X is None:
         return True
-    else:
-        return np.any(np.isclose(X.shape, 0))
+    return bool(np.any(np.asarray(np.shape(X)) == 0))
+
+
+def _match_locs(source, target):
+    """
+    Find each target location among the source locations.
+
+    Parameters
+    ----------
+    source : ndarray or DataFrame
+        Reference locations (one per row)
+
+    target : ndarray or DataFrame
+        Locations to look up (one per row)
+
+    Returns
+    ----------
+    inds : ndarray of int
+        For each row of target, the index of the first identical row of
+        source, or -1 if there is none
+    """
+    S = np.asarray(source, dtype=np.float64)
+    T = np.asarray(target, dtype=np.float64)
+    if T.size == 0:
+        return np.zeros(0, dtype=int)
+    T = pd.DataFrame(np.atleast_2d(T))
+    if S.size == 0:
+        return np.full(T.shape[0], -1, dtype=int)
+    S = pd.DataFrame(np.atleast_2d(S))
+    if S.shape[1] != T.shape[1]:
+        raise ValueError('locations must have the same number of coordinates')
+    first = ~S.duplicated().values
+    positions = np.flatnonzero(first)
+    found = pd.MultiIndex.from_frame(S[first]).get_indexer(pd.MultiIndex.from_frame(T))
+    return np.where(found >= 0, positions[np.clip(found, 0, None)], -1)
 
 
 def get_rows(all_locations, subj_locations):
@@ -732,22 +905,18 @@ def get_rows(all_locations, subj_locations):
         Returns
         ----------
         results : list
-            Indexs for subject electrodes in the full array of electrodes
+            Indices of the subject's electrodes in the full array of
+            electrodes.  Electrodes that are not in the full array are left
+            out (with a warning).
 
         """
+    subj_locations = np.asarray(subj_locations)
     if subj_locations.ndim == 1:
-        subj_locations = subj_locations.reshape(1, 3)
-    inds = np.full([1, subj_locations.shape[0]], np.nan)
-    for i in range(subj_locations.shape[0]):
-        possible_locations = np.ones([all_locations.shape[0], 1])
-        try:
-            for c in range(all_locations.shape[1]):
-                possible_locations[all_locations[:, c] != subj_locations[i, c], :] = 0
-            inds[0, i] = np.where(possible_locations == 1)[0][0]
-        except:
-            pass
-    inds = inds[~np.isnan(inds)]
-    return [int(x) for x in inds]
+        subj_locations = subj_locations.reshape(1, -1)
+    inds = _match_locs(all_locations, subj_locations)
+    if np.any(inds < 0):
+        warnings.warn('%d location(s) were not found and are left out' % int(np.sum(inds < 0)))
+    return [int(x) for x in inds[inds >= 0]]
 
 
 def known_unknown(fullarray, knownarray, subarray=None, electrode=None):
@@ -774,47 +943,16 @@ def known_unknown(fullarray, knownarray, subarray=None, electrode=None):
             List of known indices
 
         unknown_inds : list
-            List of unknown indices
+            List of unknown indices (in increasing order)
 
         """
-    ## where known electrodes are located in full matrix
-    known_inds = get_rows(np.round(fullarray, 3), np.round(knownarray, 3))
-    ## where the rest of the electrodes are located
-    unknown_inds = list(set(range(np.shape(fullarray)[0])) - set(known_inds))
-    if not electrode is None:
-        ## where the removed electrode is located in full matrix
-        rm_full_ind = get_rows(np.round(fullarray, 3), np.round(subarray[int(electrode)], 3))
-        ## where the removed electrode is located in the unknown index subset
-        rm_unknown_ind = np.where(np.array(unknown_inds) == np.array(rm_full_ind))[0].tolist()
+    known_inds = get_rows(fullarray, knownarray)
+    unknown_inds = np.setdiff1d(np.arange(np.shape(fullarray)[0]), known_inds).tolist()
+    if electrode is not None:
+        rm_full_ind = get_rows(fullarray, np.asarray(subarray)[int(electrode)])
+        rm_unknown_ind = np.flatnonzero(np.isin(unknown_inds, rm_full_ind)).tolist()
         return known_inds, unknown_inds, rm_unknown_ind
-    else:
-        return known_inds, unknown_inds
-
-
-def remove_electrode(subkarray, subarray, electrode):
-    """
-        Removes electrode from larger array
-
-        Parameters
-        ----------
-        subkarray : ndarray
-            Subject's electrode locations that pass the kurtosis test
-
-        subarray : ndarray
-            Subject's electrode locations (all)
-
-        electrode : str
-            Index of electrode in subarray to remove
-
-        Returns
-        ----------
-        results : ndarray
-            Subject's electrode locations that pass kurtosis test with electrode removed
-
-        """
-    rm_ind = get_rows(subkarray, subarray[electrode])
-    other_inds = [i for i in range(np.shape(subkarray)[0]) if i != electrode]
-    return np.delete(subkarray, rm_ind, 0), other_inds
+    return known_inds, unknown_inds
 
 
 def _count_overlapping(X, Y):
@@ -823,18 +961,176 @@ def _count_overlapping(X, Y):
 
     Parameters
     ----------
-    X : Numpy array of reference data
+    X : Numpy array or DataFrame of reference data
 
-    Y : Numpy array of to-be-tested data
+    Y : Numpy array or DataFrame of to-be-tested data
 
     Returns
     ----------
     results : ndarray
-        Array of length Y.shape[0] with 0s and 1s, where 1s denote rows in Y that are also in X
+        Boolean array of length Y.shape[0], True for rows in Y that are also in X
     """
+    if hasattr(X, 'get_locs'):
+        X = X.get_locs()
+    if hasattr(Y, 'get_locs'):
+        Y = Y.get_locs()
+    return _match_locs(X, Y) >= 0
 
-    return np.sum([(Y == x).all(1) for idx, x in X.iterrows()], 0).astype(bool)
 
+###################################
+# averaging correlation matrices
+###################################
+
+def _eig_fun(M, fun):
+    """Apply a scalar function to the eigenvalues of a symmetric matrix."""
+    w, V = np.linalg.eigh((M + M.T) / 2)
+    return (V * fun(w)) @ V.T
+
+
+def _karcher_mean(mats, w, M, tol, max_iter):
+    """
+    Affine-invariant mean of positive definite matrices by Riemannian gradient
+    descent from M.  A step along the mean log-map T is accepted only if it
+    makes the norm of T smaller; otherwise the step is halved (a full step can
+    oscillate for ill-conditioned matrices).
+    """
+    def mean_log_map(M):
+        inv_half = _eig_fun(M, lambda v: 1 / np.sqrt(v))
+        return sum(wi * _eig_fun(inv_half @ m @ inv_half, np.log) for wi, m in zip(w, mats))
+
+    T = mean_log_map(M)
+    norm = np.linalg.norm(T)
+    step = 1.0
+    for _ in range(max_iter):
+        if norm < tol:
+            return M
+        half = _eig_fun(M, np.sqrt)
+        candidate = half @ _eig_fun(step * T, np.exp) @ half
+        candidate = (candidate + candidate.T) / 2
+        new_T = mean_log_map(candidate)
+        new_norm = np.linalg.norm(new_T)
+        if new_norm < norm:
+            M, T, norm = candidate, new_T, new_norm
+            step = min(1.0, 1.5 * step)
+        else:
+            step /= 2
+            if step < 1e-8:  # no further progress is possible in floating point
+                break
+    if norm >= max(tol, 1e-6):
+        warnings.warn("average_corrmats(method='riemann') did not converge (norm of the mean log-map: %.3g)"
+                      % norm)
+    return M
+
+
+def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, normalize=True,
+                     tol=1e-10, max_iter=500):
+    """
+    Average correlation matrices that share the same locations.
+
+    Parameters
+    ----------
+    corrmats : list of ndarray, or ndarray
+        n correlation matrices of the same shape (locations x locations)
+
+    method : {'fisher', 'logeuclid', 'riemann'}
+        'fisher' : inverse Fisher transform of the (weighted) mean of the
+        Fisher z-transformed entries, tanh(sum_i w_i arctanh(R_i)).  This is
+        what supereeg models use by default; it treats every entry separately.
+
+        'logeuclid' : log-Euclidean mean, expm(sum_i w_i logm(R_i)).
+
+        'riemann' : affine-invariant Riemannian (Karcher) mean, the matrix M
+        solving sum_i w_i logm(M^-1/2 R_i M^-1/2) = 0, found by Riemannian
+        gradient descent (with step halving) from the log-Euclidean mean.
+
+        'logeuclid' and 'riemann' treat each matrix as a point on the manifold
+        of symmetric positive definite matrices and need every matrix to be
+        positive definite.
+
+    weights : array-like, optional
+        One non-negative weight per matrix (default: equal weights).  Weights
+        are normalized to sum to 1.
+
+    shrinkage : float in [0, 1]
+        Each matrix R is replaced by (1 - shrinkage) * R + shrinkage * I before
+        averaging.  Use a small positive value to regularize matrices that are
+        not positive definite (for example fewer samples than channels).
+        Default 0: no regularization, and the manifold methods raise a
+        ValueError for a matrix that is not positive definite.
+
+    normalize : bool
+        The manifold means of correlation matrices are positive definite but
+        need not have a unit diagonal.  If True (default) the result is
+        rescaled to a correlation matrix, M[i, j] / sqrt(M[i, i] * M[j, j]).
+        Has no effect for 'fisher'.
+
+    tol : float
+        'riemann' stops when the Frobenius norm of the mean log-map
+        sum_i w_i logm(M^-1/2 R_i M^-1/2) falls below tol
+
+    max_iter : int
+        Maximum number of 'riemann' iterations; a warning is given if the
+        norm of the mean log-map is still above 1e-6 at the end
+
+    Returns
+    ----------
+    average : ndarray
+        The locations x locations average matrix
+    """
+    mats = [np.asarray(c, dtype=np.float64) for c in corrmats]
+    if len(mats) == 0:
+        raise ValueError('need at least one correlation matrix')
+    shape = mats[0].shape
+    if len(shape) != 2 or shape[0] != shape[1]:
+        raise ValueError('correlation matrices must be square')
+    for i, m in enumerate(mats):
+        if m.shape != shape:
+            raise ValueError('correlation matrix %d has shape %s; expected %s' % (i, m.shape, shape))
+        if not np.allclose(m, m.T, equal_nan=True):
+            raise ValueError('correlation matrix %d is not symmetric' % i)
+    if weights is None:
+        w = np.ones(len(mats))
+    else:
+        w = np.asarray(weights, dtype=np.float64).ravel()
+        if w.shape[0] != len(mats) or np.any(w < 0) or not np.sum(w) > 0:
+            raise ValueError('weights must be one non-negative number per matrix, with a positive sum')
+    w = w / np.sum(w)
+    if not 0 <= shrinkage <= 1:
+        raise ValueError('shrinkage must be between 0 and 1')
+    if shrinkage:
+        mats = [(1 - shrinkage) * m + shrinkage * np.eye(shape[0]) for m in mats]
+
+    if method == 'fisher':
+        with np.errstate(divide='ignore', invalid='ignore'):
+            z = sum(wi * np.arctanh(np.clip(m, -1, 1)) for wi, m in zip(w, mats) if wi > 0)
+            avg = np.tanh(z)
+        np.fill_diagonal(avg, 1)
+        return avg
+    if method not in ('logeuclid', 'riemann'):
+        raise ValueError("method must be 'fisher', 'logeuclid' or 'riemann', got %r" % (method,))
+
+    for i, m in enumerate(mats):
+        if not np.all(np.isfinite(m)):
+            raise ValueError('correlation matrix %d has missing or infinite entries' % i)
+        smallest = np.linalg.eigvalsh(m)[0]
+        if smallest <= shape[0] * np.finfo(float).eps:
+            raise ValueError("correlation matrix %d is not positive definite (smallest eigenvalue %.3g), so "
+                             "method=%r cannot be used; use more samples than channels, pass shrinkage > 0, "
+                             "or use method='fisher'" % (i, smallest, method))
+
+    M = _eig_fun(sum(wi * _eig_fun(m, np.log) for wi, m in zip(w, mats)), np.exp)
+    if method == 'riemann':
+        M = _karcher_mean(mats, w, M, tol, max_iter)
+    if normalize:
+        d = np.sqrt(np.diag(M))
+        M = M / np.outer(d, d)
+        np.fill_diagonal(M, 1)
+    return M
+
+
+###################################
+# plotting
+###################################
 
 def _plot_borderless(x, savefile=None, vmin=-1, vmax=1, width=1000, dpi=100, cmap='Spectral'):
     from ._data_helpers import _close_all  # deferred: _data_helpers imports this module
@@ -855,88 +1151,6 @@ def _plot_borderless(x, savefile=None, vmin=-1, vmax=1, width=1000, dpi=100, cma
 
     fig.set_frameon(False)
 
-    if not savefile == None:
-        fig.savefig(savefile, figsize=(width / float(dpi), height / float(dpi)), bbox_inches='tight', pad_inches=0,
-                    dpi=dpi)
+    if savefile is not None:
+        fig.savefig(savefile, bbox_inches='tight', pad_inches=0, dpi=dpi)
     return fig
-
-
-def _plot_big_matrix(X, outfile, max_blocksize=1000, width=1000, vmin=-1, vmax=1):
-    if os.path.isfile(outfile):
-        img = plt.imread(outfile)
-        _plot_borderless(img)
-        return img
-
-    tmpdir1, fname = os.path.split(outfile)
-    tmpdir2, tmp = os.path.splitext(fname)
-    tmpdir = os.path.join(tmpdir1, tmpdir2)
-    tmp_fname = os.path.join(tmpdir, 'tmp.png')
-    if not os.path.isdir(tmpdir):
-        delete_tmpdir = True
-        os.makedirs(tmpdir)
-    else:
-        delete_tmpdir = False
-
-    def carve_bign(n):
-        starts = range(1, n, max_blocksize)
-        ends = starts[1:]
-        ends.append(n)
-        ends = np.unique(ends)
-        starts = np.array(starts) - 1
-        return starts, ends
-
-    row_starts, row_ends = carve_bign(X.shape[0])
-    col_starts, col_ends = carve_bign(X.shape[1])
-    n = np.max(X.shape)
-
-    for row in np.arange(len(row_starts)):
-        for col in np.arange(len(col_starts)):
-            next_block = X[row_starts[row]:row_ends[row], col_starts[col]:col_ends[col]]
-            next_width = float(width) * float(col_ends[col] - col_starts[col]) / float(X.shape[1])
-            _plot_borderless(next_block, tmp_fname, vmin=vmin, vmax=vmax, width=next_width, dpi=10)
-
-            next_img = plt.imread(tmp_fname)
-            next_img = np.flipud(next_img)
-
-            if col == 0:
-                row_img = next_img
-            else:
-                row_img = _safe_cat(row_img, next_img, 1)
-            if n > 1e4:
-                print('.', end='')
-        if row == 0:
-            full_img = row_img
-        else:
-            full_img = _safe_cat(full_img, row_img, 0)
-        if n > 1e4:
-            print('', end='\n')
-
-    if delete_tmpdir:
-        shutil.rmtree(tmpdir)
-    else:
-        os.remove(tmp_fname)
-
-    _plot_borderless(full_img, outfile);
-    return full_img
-
-
-def _safe_cat(a, b, axis):
-    dims = list(set(np.arange(a.ndim)) - set([axis]))
-    for d in dims:
-        if a.shape[d] > b.shape[d]:
-            b = _padder(b, a, d)
-        elif a.shape[d] < b.shape[d]:
-            a = _padder(a, b, d)
-    return np.concatenate((a, b), axis=axis)
-
-
-def _padder(a, b, dims):
-    if not np.iterable(dims):
-        dims = [dims]
-    dims = np.array(dims)
-    dims[dims < 0] = 0
-    dims = dims.tolist()
-
-    padding = np.array(map(lambda x: int(x in dims), np.arange(a.ndim))) * (np.array(b.shape) - np.array(a.shape))
-    padding = padding * (padding > 0)
-    return np.pad(a, zip(np.zeros([1, a.ndim], dtype=int).tolist()[0], padding.tolist()), 'mean')
