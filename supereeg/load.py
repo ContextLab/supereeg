@@ -98,7 +98,7 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
 
         Nifti templates :
 
-            gray - load gray matter masked MNI 152 brain
+            gray - load gray matter masked MNI 152 brain (voxels outside the gray matter are zero)
 
             std - load MNI 152 standard brain
 
@@ -158,6 +158,12 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
         if not os.path.exists(path):
             raise FileNotFoundError('File not found: ' + path)
 
+    if fname == 'gray' and field is None:
+        # the gray matter template: everything outside the gray matter is zero,
+        # so that its non-zero voxels are the gray matter locations
+        from ._data_helpers import _gray
+        return _convert(_gray(vox_size), return_type, None)
+
     data = _load_file(path, ftype, sample_inds, loc_inds, field)
     if field is None:
         return _convert(data, return_type, vox_size)
@@ -213,6 +219,8 @@ def _convert(data, return_type, vox_size):
         return data
     elif return_type == 'bo':
         if not isinstance(data, Brain):
+            if isinstance(data, Nifti) and vox_size is not None:
+                data = _resample_nii(data, target_res=vox_size)
             data = Brain(data)
         return data
     elif return_type == 'mo':

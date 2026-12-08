@@ -304,11 +304,10 @@ def _contingency(mo_rows, sub_rows):
     random_seed = 123
     noise = 0
 
-    # load mini model
-    gray = se.Brain(se.load('gray', vox_size=20))
-
-    # extract 5 locations
-    gray_locs = gray.locs.iloc[:5]
+    # five gray matter locations on the 20 mm grid (fixed, so that the expected
+    # values below do not depend on how the template is thresholded)
+    gray_locs = pd.DataFrame([[-61., -77., -23.], [-61., -77., -3.], [-61., -77., 17.],
+                              [-61., -77., 37.], [-61., -57., -43.]], columns=['x', 'y', 'z'])
 
     # a correlation matrix with a fixed seed
     c = _correlation(se.create_cov(cov='random', n_elecs=5))

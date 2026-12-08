@@ -59,6 +59,6 @@ def test_model_with_complex_numerator_round_trips(tmp_path):
     assert np.array_equal(loaded.denominator, model.denominator, equal_nan=True)
     off = ~np.eye(4, dtype=bool)
     assert np.allclose(loaded.get_model()[off], data[off], atol=1e-6)
-    assert (loaded.get_model()[off] < 0).sum() == 6 and loaded.n_subs == 3 and loaded.meta == {'note': 'complex'}
+    assert (loaded.get_model()[off] < 0).sum() == 6 and loaded.n_subs == 3 and loaded.meta == {'note': 'complex', 'stable': True}
     numerator = se.load(tmp_path / 'complex.mo', field='numerator')
     assert np.array_equal(numerator.imag, model.numerator.imag, equal_nan=True)

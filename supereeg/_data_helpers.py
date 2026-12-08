@@ -83,10 +83,10 @@ def _cached_template(name, res):
 
     key = (name, _example_path(name), None if res is None else tuple(_as_voxel_size(res).tolist()))
     if key not in _template_cache:
-        from .load import load
+        from .load import _fetch_example, _load_file
         from .nifti import Nifti
 
-        img = load(name)
+        img = _load_file(_fetch_example(name), 'nii')
         data = img.get_fdata()
         if name == 'gray':
             data[np.isnan(data) | (data < _GRAY_THRESHOLD)] = 0

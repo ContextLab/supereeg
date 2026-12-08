@@ -503,3 +503,21 @@ def test_failed_download_raises_and_leaves_nothing_behind(data_dir):
         del datadict['no_such_dataset']
     assert datadict['example_filter'] == saved
     assert os.listdir(data_dir) == []
+
+
+def test_gray_template_locations_are_gray_matter():
+    # the non-zero voxels of the gray template are the gray matter locations,
+    # whichever way the template is turned into a Brain
+    from supereeg._data_helpers import _gray
+    expected = se.Brain(_gray(20)).get_locs().values
+    assert expected.shape == (382, 3)
+    assert np.array_equal(se.Brain(se.load('gray', vox_size=20)).get_locs().values, expected)
+    assert np.array_equal(se.load('gray', vox_size=20, return_type='bo').get_locs().values, expected)
+    # far fewer than the 10 x 11 x 10 voxels of the 20 mm volume, and none at its corners
+    assert np.abs(expected).max(axis=0).tolist() == [81., 97., 77.]
+    full = se.load('gray')
+    values = full.get_fdata()
+    assert full.shape == (91, 109, 91) and values[values > 0].min() >= 100
+    # a voxel size is honored for any image that is converted to a Brain
+    assert se.load('std', vox_size=20, return_type='bo').get_locs().shape == \
+        se.Brain(se.load('std', vox_size=20)).get_locs().shape
