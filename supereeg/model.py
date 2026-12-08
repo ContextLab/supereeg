@@ -389,7 +389,7 @@ class Model:
     # reconstruction
     ###################################
 
-    def get_predictor(self, locs, recon_locs=None):
+    def get_predictor(self, locs, recon_locs=None, std=True):
         """
         Build the linear map that reconstructs activity from recordings at a
         fixed set of locations.
@@ -420,7 +420,23 @@ class Model:
             observed) to activity at ``predictor.recon_locs``.  Output
             locations that coincide with an observed location return the
             observed values.  ``predictor.std`` is the posterior standard
-            deviation at each output location.
+            deviation at each output location, between 0 (an observed
+            location) and 1 (nothing is known), in units of the z-scored
+            data.
+
+        Notes
+        -----
+        A model that is blurred out to new locations is in general not a
+        valid (positive semidefinite) correlation matrix, and
+        1 - diag(K_ba pinv(K_aa) K_ab) can then fall outside [0, 1].  When
+        that happens the standard deviations are computed from the nearest
+        valid correlation matrix instead: the correlations among the
+        observed locations, the model's locations and the reconstructed
+        locations, with negative eigenvalues set to zero and rescaled to a
+        unit diagonal.  The weights are not affected.
+        This costs an eigendecomposition of that matrix; pass ``std=False``
+        to skip it (``predictor.std`` is then NaN at the reconstructed
+        locations).
         """
         obs = _locs_frame(locs)
         if obs.duplicated().any():
@@ -445,8 +461,18 @@ class Model:
             Kaa = _corr_block(state, a, a)
             Kba = _corr_block(state, b[~observed], a)
             weights[~observed], var[~observed] = _gp_weights(Kaa, Kba)
+            if not std:
+                var[~observed] = np.nan
+            elif not _valid_variances(var[~observed]):
+                # every location the model knows about takes part, so that the
+                # result for one location does not depend on which others
+                # were asked for
+                rest = np.setdiff1d(np.arange(needed.shape[0]), a)
+                both = np.concatenate((a, rest))
+                var_rest = _psd_posterior_variance(_corr_block(state, both, both), len(a))
+                var[~observed] = var_rest[np.searchsorted(rest, b[~observed])]
         weights[np.flatnonzero(observed), obs_of_out[observed]] = 1
-        std = np.sqrt(np.clip(var, 0, None))
+        std = np.sqrt(np.clip(var, 0, 1))
         labels = np.where(observed, 'observed', 'reconstructed')
         return Predictor(weights, obs, out, std, labels=labels, backend=be)
 
@@ -551,7 +577,7 @@ class Model:
 
         if recon_locs is None and not force_include_bo_locs:
             recon_locs = mo.locs
-        predictor = mo.get_predictor(obs_locs, recon_locs=recon_locs)
+        predictor = mo.get_predictor(obs_locs, recon_locs=recon_locs, std=return_std)
         if recon_loc_inds is not None:
             predictor = predictor.subset(_recon_columns(predictor, recon_loc_inds))
 
@@ -902,6 +928,42 @@ def _and_masks(a, b):
     if b is None:
         return a
     return a & b
+
+
+def _valid_variances(var, tol=1e-8):
+    """True if every posterior variance lies in [0, 1] (up to rounding)."""
+    return bool(np.all(np.isfinite(var)) and var.min() >= -tol and var.max() <= 1 + tol)
+
+
+def _psd_posterior_variance(K, n_observed):
+    """
+    Posterior variances from the nearest valid correlation matrix
+
+    Parameters
+    ----------
+    K : ndarray
+        Correlations among the observed locations (the first n_observed rows
+        and columns) and the reconstructed ones; symmetric with a unit
+        diagonal, but not necessarily positive semidefinite
+
+    n_observed : int
+        Number of observed locations
+
+    Returns
+    -------
+    var : ndarray
+        1 - diag(K_ba pinv(K_aa) K_ab) for K with its negative eigenvalues set
+        to zero and rescaled to a unit diagonal; one value per reconstructed
+        location, in [0, 1]
+    """
+    K = np.asarray(K, dtype=np.float64)
+    w, V = np.linalg.eigh((K + K.T) / 2)
+    P = (V * np.clip(w, 0, None)) @ V.T
+    d = np.sqrt(np.clip(np.diag(P), 0, None))
+    d[d == 0] = 1
+    P = P / np.outer(d, d)
+    _, var = _gp_weights(P[:n_observed, :n_observed], P[n_observed:, :n_observed])
+    return np.clip(var, 0, 1)
 
 
 def _check_stable(mo):

@@ -869,14 +869,25 @@ def test_predict_equals_gp_formula(config):
     post_var = 1 - np.einsum('ij,ij->i', K[np.ix_(b, a)] @ np.linalg.pinv(K[np.ix_(a, a)]), K[np.ix_(b, a)])
     assert isinstance(raw_std, pd.Series) and len(raw_std) == len(all_locs)
     assert np.all(raw_std.values[a] == 0)
-    assert np.allclose(raw_std.values[b], np.sqrt(np.clip(post_var, 0, None)), atol=1e-8)
+    if len(b) and (post_var.min() < -1e-8 or post_var.max() > 1 + 1e-8):
+        # the blurred model is not a valid correlation matrix: the variances come from the
+        # nearest valid one (negative eigenvalues set to zero, unit diagonal), observed first
+        order = np.concatenate((a, b))
+        w, V = np.linalg.eigh(K[np.ix_(order, order)])
+        assert w.min() < 0
+        P = (V * np.clip(w, 0, None)) @ V.T
+        P = P / np.sqrt(np.outer(np.diag(P), np.diag(P)))
+        na = len(a)
+        post_var = 1 - np.einsum('ij,ij->i', P[na:, :na] @ np.linalg.pinv(P[:na, :na], hermitian=True), P[na:, :na])
+        assert config == 'disjoint'
+    assert np.allclose(raw_std.values[b], np.sqrt(post_var), atol=1e-7)
     assert np.allclose(std.values[b], raw_std.values[b] / expected_raw[:, b].std(axis=0), rtol=1e-8)
     assert np.all(std.values[a] == 0)
     if config == 'identical':
         assert len(b) == 0
     else:
-        # (a blurred model need not be positive semidefinite: a negative variance counts as 0)
-        assert len(b) > 0 and np.all(raw_std.values[b] >= 0) and np.count_nonzero(raw_std.values[b]) >= len(b) - 2
+        # an unobserved location is never certain, and never worse than knowing nothing
+        assert len(b) > 0 and np.all(raw_std.values[b] > 0) and np.all(raw_std.values[b] <= 1)
 
 
 def test_predict_handles_interleaved_sessions():
@@ -1912,3 +1923,34 @@ def test_blur_corrmat_function_directly():
     # no sources with weight: nothing comes out
     nothing = _blur_corrmat(pos, neg, np.full((5, 5), -np.inf), weights[2:], weights)
     assert all(np.all(np.isneginf(M)) for M in nothing)
+
+
+def test_standard_errors_of_the_example_model_are_valid_and_grow_with_distance():
+    # the example model blurred out to the example patient's electrodes is far from positive
+    # semidefinite; the plain formula gave values above 1 and exact zeros at unobserved locations
+    from scipy.spatial.distance import cdist
+    bo = se.load('example_data')
+    mo = se.load('example_model')
+    recon, std = mo.predict(bo, zscore_output=False, return_std=True)
+    hidden = np.array(recon.label) == 'reconstructed'
+    assert hidden.sum() == 210 and np.all(std.values[~hidden] == 0)
+    s = std.values[hidden]
+    assert s.min() > 0.3 and s.max() < 1
+    nearest = cdist(recon.get_locs().values[hidden], bo.get_locs().values).min(axis=1)
+    assert np.corrcoef(s, nearest)[0, 1] > 0.3
+
+    # the value at a location does not depend on which other locations are asked for
+    two = [[0., 0., 0.], [10., 10., 10.]]
+    _, std_two = mo.predict(bo, recon_locs=two, zscore_output=False, return_std=True)
+    _, std_one = mo.predict(bo, recon_locs=two[1:], zscore_output=False, return_std=True)
+    assert np.all((std_two.values > 0.5) & (std_two.values < 1))
+    assert np.isclose(std_two.values[1], std_one.values[0], atol=0.02)
+
+    # the reconstruction itself is unchanged by asking for standard errors
+    assert np.array_equal(mo.predict(bo, zscore_output=False).get_data().values, recon.get_data().values)
+    # and the cost can be skipped
+    quick = mo.get_predictor(bo.get_locs(), std=False)
+    full = mo.get_predictor(bo.get_locs())
+    assert np.array_equal(quick.weights, full.weights)
+    assert np.all(np.isnan(quick.std.values[quick.labels == 'reconstructed']))
+    assert np.all(quick.std.values[quick.labels == 'observed'] == 0)
