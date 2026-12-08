@@ -2,8 +2,8 @@
 Helpers for Brain and Nifti objects: conversion between electrodes and voxels,
 spatial and temporal resampling, kurtosis filtering, and plotting.
 """
-import io
 import os
+import tempfile
 import warnings
 from datetime import datetime
 from fractions import Fraction
@@ -598,26 +598,28 @@ def _sliced_frames(nifti, gif_path, time_index, slice_index, name, vmax, duratio
     ncol = int(np.ceil(len(slice_index) / nrow))
 
     frames = []
-    for i in time_index:
-        nii_i = image.index_img(nifti, i)
-        tiles = []
-        for loc in slice_index:
-            display = ni_plt.plot_stat_map(nii_i, cut_coords=[loc], colorbar=(loc == slice_index[-1]),
-                                           symmetric_cbar=symmetric_cbar, vmax=vmax, **kwargs)
-            buf = io.BytesIO()
-            display.savefig(buf)
-            display.close()
-            buf.seek(0)
-            tiles.append(Image.open(buf).convert('RGB'))
-            if save_pngs:
-                os.makedirs(os.path.join(gif_path, str(i)), exist_ok=True)
-                tiles[-1].save(os.path.join(gif_path, str(i), str(loc).zfill(3) + '.png'))
-        width = max(t.size[0] for t in tiles)
-        height = max(t.size[1] for t in tiles)
-        frame = Image.new('RGB', (ncol * width, nrow * height), 'white')
-        for k, tile in enumerate(tiles):
-            frame.paste(im=tile, box=((k % ncol) * width, (k // ncol) * height))
-        frames.append(frame)
+    with tempfile.TemporaryDirectory() as scratch:
+        for i in time_index:
+            nii_i = image.index_img(nifti, i)
+            tiles = []
+            for loc in slice_index:
+                display = ni_plt.plot_stat_map(nii_i, cut_coords=[loc], colorbar=(loc == slice_index[-1]),
+                                               symmetric_cbar=symmetric_cbar, vmax=vmax, **kwargs)
+                if save_pngs:
+                    os.makedirs(os.path.join(gif_path, str(i)), exist_ok=True)
+                    outfile = os.path.join(gif_path, str(i), str(loc).zfill(3) + '.png')
+                else:
+                    outfile = os.path.join(scratch, 'tile.png')
+                display.savefig(outfile)
+                display.close()
+                with Image.open(outfile) as tile:
+                    tiles.append(tile.convert('RGB'))
+            width = max(t.size[0] for t in tiles)
+            height = max(t.size[1] for t in tiles)
+            frame = Image.new('RGB', (ncol * width, nrow * height), 'white')
+            for k, tile in enumerate(tiles):
+                frame.paste(im=tile, box=((k % ncol) * width, (k // ncol) * height))
+            frames.append(frame)
 
     return _write_gif(frames, _gif_name(gif_path, time_index, name), duration=duration)
 
@@ -874,8 +876,8 @@ def _plot_locs_hyp(locs, pdfpath=None, show=True):
 
     Returns
     ----------
-    results: hypertools.DataGeometry
-        plot of electrodes
+    results: matplotlib.figure.Figure or hypertools.DataGeometry
+        plot of electrodes (whichever the installed hypertools returns)
 
     """
     from ._lazy import lazy_import
