@@ -832,21 +832,31 @@ class Model:
 
         return plot_network(self.get_locs().values, self.get_model(), out=out, **kwargs)
 
-    def plot_locs(self, pdfpath=None):
+    def plot_locs(self, pdfpath=None, show=True):
         """
         Plots the model's locations
 
         Parameters
         ----------
-        pdfpath : str
-            Path of a file to save the plot to (the plot is always displayed)
-        """
-        from ._data_helpers import _plot_locs_connectome, _plot_locs_hyp
+        pdfpath : str or os.PathLike
+            Path of a file to save the plot to.  If the file extension (.pdf)
+            is not specified, it will be appended.
 
+        show : bool
+            If False, the plot is not displayed (default: True)
+
+        Returns
+        -------
+        display : nilearn display
+            The glass brain display (a hypertools figure for more than 10000 locations)
+        """
+        from ._data_helpers import _plot_locs_connectome, _plot_locs_hyp, _path_with_default_extension
+
+        if pdfpath is not None:
+            pdfpath = _path_with_default_extension(pdfpath, '.pdf')
         if self.locs.shape[0] <= 10000:
-            _plot_locs_connectome(self.locs, pdfpath=pdfpath)
-        else:
-            _plot_locs_hyp(self.locs, pdfpath)
+            return _plot_locs_connectome(self.locs, pdfpath=pdfpath, show=show)
+        return _plot_locs_hyp(self.locs, pdfpath, show=show)
 
     def save(self, fname, compression='blosc'):
         """

@@ -8,6 +8,7 @@ import warnings
 import h5py
 import nibabel as nib
 import numpy as np
+import pandas as pd
 import requests
 
 from .brain import Brain
@@ -508,8 +509,11 @@ def _load_model(path):
 
 
 def _load_field(fname, field):
-    """ Loads a particular field of a file """
-    return load_dict_from_hdf5(fname, group='/' + field)
+    """ Loads a particular field of a file (locations always as a DataFrame with columns x, y, z) """
+    value = load_dict_from_hdf5(fname, group='/' + field)
+    if field == 'locs' and not isinstance(value, pd.DataFrame):
+        value = pd.DataFrame(np.asarray(value, dtype=float).reshape(-1, 3), columns=['x', 'y', 'z'])
+    return value
 
 
 def _load_slice(fname, sample_inds=None, loc_inds=None):

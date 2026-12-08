@@ -278,3 +278,25 @@ def test_gifs(nifti, tmp_path):
 def test_no_figures_are_left_open_by_the_fixture(brain):
     brain.plot_data(show=False)
     assert len(plt.get_fignums()) >= 1      # closed by the autouse fixture after the test
+
+
+def test_model_plot_locs_saves_returns_and_can_stay_hidden(tmp_path):
+    model = se.load('example_model')
+    before = set(plt.get_fignums())
+    display = model.plot_locs(pdfpath=tmp_path / 'model_locs', show=False)
+    assert display is not None
+    saved = tmp_path / 'model_locs.pdf'
+    assert saved.exists() and saved.read_bytes()[:4] == b'%PDF'
+    plt.close('all')
+    assert set(plt.get_fignums()) <= before
+
+
+def test_make_gif_leaves_no_figures_open(tmp_path):
+    nii = se.load('example_data').to_nii(template='gray', vox_size=20)
+    plt.close('all')
+    nii.make_gif(tmp_path, index=range(4), name='frames')
+    assert plt.get_fignums() == []
+    assert (tmp_path / 'frames.gif').exists()
+    from PIL import Image
+    with Image.open(tmp_path / 'frames.gif') as gif:
+        assert gif.n_frames == 4

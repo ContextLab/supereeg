@@ -575,7 +575,10 @@ def make_gif_pngs(nifti, gif_path, index=range(100, 200), name=None, **kwargs):
     for i in index:
         nii_i = image.index_img(nifti, i)
         outfile = os.path.join(gif_path, str(i).zfill(4) + '.png')
+        before = set(plt.get_fignums())
         ni_plt.plot_glass_brain(nii_i, output_file=outfile, **kwargs)
+        for num in set(plt.get_fignums()) - before:  # the frame's figure is not needed once it is saved
+            plt.close(num)
         with Image.open(outfile) as frame:
             frames.append(frame.convert('RGB'))
     return _write_gif(frames, _gif_name(gif_path, index, name))

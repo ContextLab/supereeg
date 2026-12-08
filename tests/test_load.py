@@ -521,3 +521,10 @@ def test_gray_template_locations_are_gray_matter():
     # a voxel size is honored for any image that is converted to a Brain
     assert se.load('std', vox_size=20, return_type='bo').get_locs().shape == \
         se.Brain(se.load('std', vox_size=20)).get_locs().shape
+
+
+def test_the_locs_field_is_always_a_dataframe():
+    for name, n in (('example_data', 64), ('example_filter', 40), ('example_model', 210)):
+        locs = se.load(name, field='locs')
+        assert isinstance(locs, pd.DataFrame) and locs.shape == (n, 3) and list(locs.columns) == ['x', 'y', 'z']
+    assert np.array_equal(se.load('example_data', field='locs').values, se.load('example_data').locs.values)
