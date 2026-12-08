@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+"""
+Tests of the array backends.  The GPU tests run for real on whatever device
+torch offers on this machine (CUDA, or MPS on Apple silicon) and compare
+against the numpy backend; they are skipped only when torch has no GPU device.
+
+Stated tolerances for a float32 device (MPS): blurred Fisher-z values within
+1e-4 of numpy, reconstructed (z-scored) time series within 1e-3.  A float64
+device (CUDA) has to match to 1e-9.
+"""
+import warnings
+
+import numpy as np
+import pytest
+
+import supereeg as se
+from supereeg._backend import (get_backend, best_torch_device, validate_backend, NumpyBackend, TorchBackend,
+                               BACKENDS)
+from supereeg._model_helpers import _blur_corrmat, _log_rbf, _to_log_complex, _match_locs
+from supereeg.model import Model
+
+DEVICE = best_torch_device()
+needs_gpu = pytest.mark.skipif(DEVICE is None, reason='torch finds no CUDA or MPS device')
+
+
+def _tolerances():
+    single = get_backend(gpu=True).dtype == np.float32
+    return (1e-4, 1e-3) if single else (1e-9, 1e-9)
+
+
+def _brains(n_all, n_per, n_bo, n_samples=400, seed=0):
+    rng = np.random.default_rng(seed)
+    locs = np.unique(rng.integers(-60, 60, size=(n_all * 2, 3)).astype(float), axis=0)
+    locs = locs[rng.permutation(len(locs))[:n_all]]
+    bos = []
+    for _ in range(n_bo):
+        idx = np.sort(rng.permutation(n_all)[:n_per])
+        X = rng.standard_normal((n_samples, 6)) @ rng.standard_normal((6, n_per)) \
+            + rng.standard_normal((n_samples, n_per))
+        bos.append(se.Brain(data=X, locs=locs[idx], sample_rate=200))
+    return locs, bos
+
+
+def off_diag(M):
+    return M[~np.eye(M.shape[0], dtype=bool)]
+
+
+###################################
+# choosing a backend (no GPU needed)
+###################################
+
+def test_default_backend_is_numpy():
+    be = get_backend()
+    assert isinstance(be, NumpyBackend)
+    assert be.name == 'numpy' and be.device is None and be.dtype == np.float64
+    assert get_backend(gpu=False, backend='auto') is be
+    assert get_backend(gpu=True, backend='numpy') is be      # an explicit backend wins over gpu
+    assert get_backend(backend='NumPy') is be
+    assert 'numpy' in repr(be)
+    assert BACKENDS == ('auto', 'numpy', 'torch', 'cuda', 'mps')
+
+
+def test_backend_argument_is_validated():
+    for bad in ('cupy', 'gpu', '', None, 3):
+        with pytest.raises(ValueError):
+            validate_backend(bad)
+        with pytest.raises(ValueError):
+            get_backend(backend=bad)
+    locs, bos = _brains(20, 8, 1)
+    with pytest.raises(ValueError):
+        Model(bos[0], backend='cupy')
+    assert Model(bos[0]).backend == 'auto'
+    assert Model(bos[0], backend='numpy')._get_backend().name == 'numpy'
+
+
+def test_numpy_backend_products():
+    rng = np.random.default_rng(0)
+    A, B = rng.standard_normal((4, 6)), rng.standard_normal((5, 6))
+    mats = [rng.standard_normal((6, 6)) for _ in range(3)]
+    be = get_backend()
+    out = be.sandwich(A, mats, B)
+    assert len(out) == 3
+    for o, M in zip(out, mats):
+        assert np.allclose(o, A @ M @ B.T, atol=1e-12)
+    assert np.allclose(be.matmul(A, B.T), A @ B.T)
+
+
+def test_torch_backend_on_cpu_or_gpu_matches_numpy():
+    # backend='torch' always resolves: to the best GPU, or to torch on the CPU
+    be = get_backend(backend='torch')
+    assert isinstance(be, TorchBackend) and be.name == 'torch'
+    assert be.device == (DEVICE or 'cpu')
+    rng = np.random.default_rng(1)
+    A, B, M = rng.standard_normal((7, 9)), rng.standard_normal((5, 9)), rng.standard_normal((9, 9))
+    out = be.sandwich(A, [M], B)[0]
+    assert out.dtype == np.float64 and out.shape == (7, 5)
+    assert np.allclose(out, A @ M @ B.T, atol=1e-4 if be.dtype == np.float32 else 1e-10)
+    prod = be.matmul(A, B.T)
+    assert prod.dtype == np.float64
+    assert np.allclose(prod, A @ B.T, atol=1e-4 if be.dtype == np.float32 else 1e-10)
+    assert be.device in repr(be)
+
+
+def test_unavailable_device_is_an_error_or_a_warning():
+    import torch
+    missing = [d for d, ok in (('cuda', torch.cuda.is_available()), ('mps', torch.backends.mps.is_available()))
+               if not ok]
+    locs, bos = _brains(20, 8, 1)
+    for device in missing:
+        with pytest.raises(RuntimeError, match=device):
+            get_backend(backend=device)
+        with pytest.raises(RuntimeError, match=device):
+            Model(bos[0], backend=device)
+    if DEVICE is None:
+        # gpu=True falls back to numpy with a warning
+        with pytest.warns(UserWarning, match='using the numpy backend'):
+            be = get_backend(gpu=True)
+        assert be.name == 'numpy'
+        with pytest.warns(UserWarning, match='using the numpy backend'):
+            mo = Model(bos[0], gpu=True)
+        assert np.allclose(mo.get_model(), Model(bos[0]).get_model())
+
+
+###################################
+# on the GPU
+###################################
+
+@pytest.mark.gpu
+@needs_gpu
+def test_gpu_backend_is_selected():
+    be = get_backend(gpu=True)
+    assert isinstance(be, TorchBackend)
+    assert be.device == DEVICE
+    assert get_backend(backend=DEVICE) is be
+    assert get_backend(backend='torch') is be
+    assert be.dtype == (np.float32 if DEVICE == 'mps' else np.float64)
+    locs, bos = _brains(30, 10, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')       # no fallback warning here
+        mo = Model(bos[0], gpu=True)
+    assert mo.gpu is True and mo._get_backend() is be
+    assert Model(bos[0], backend=DEVICE)._get_backend() is be
+    # settings travel with copies
+    assert Model(mo).gpu is True and mo.copy().gpu is True and mo.get_slice([0, 1]).gpu is True
+
+
+@pytest.mark.gpu
+@needs_gpu
+def test_gpu_products_match_numpy():
+    rng = np.random.default_rng(2)
+    A, B = rng.random((300, 400)), rng.random((500, 400))
+    mats = [rng.random((400, 400)) for _ in range(3)]
+    gpu, cpu = get_backend(gpu=True), get_backend()
+    for g, c in zip(gpu.sandwich(A, mats, B), cpu.sandwich(A, mats, B)):
+        assert g.dtype == np.float64 and g.shape == (300, 500)
+        assert np.allclose(g, c, rtol=1e-4 if gpu.dtype == np.float32 else 1e-10)
+    Y = rng.standard_normal((2000, 400))
+    assert np.allclose(gpu.matmul(Y, B.T), Y @ B.T, rtol=0, atol=1e-2 if gpu.dtype == np.float32 else 1e-8)
+
+
+@pytest.mark.gpu
+@needs_gpu
+def test_gpu_model_matches_numpy_model():
+    blur_tol, _ = _tolerances()
+    locs, bos = _brains(300, 40, 4)
+    cpu = Model(bos, locs=locs)
+    gpu = Model(bos, locs=locs, gpu=True)
+    assert gpu._get_backend().name == 'torch'
+    assert cpu.locs.equals(gpu.locs) and gpu.n_subs == 4
+    z_cpu, z_gpu = cpu.get_model(z_transform=True), gpu.get_model(z_transform=True)
+    assert np.abs(off_diag(z_cpu)).max() > 0.5
+    assert np.abs(off_diag(z_gpu) - off_diag(z_cpu)).max() < blur_tol
+    assert np.allclose(gpu.get_model(), cpu.get_model(), rtol=0, atol=blur_tol)
+    assert np.allclose(off_diag(gpu.denominator), off_diag(cpu.denominator), rtol=0, atol=1e-3)
+
+    # adding, updating and set_locs on the device
+    extra = np.random.default_rng(5).uniform(-60, 60, (20, 3)).round(2)
+    for mo in (cpu, gpu):
+        mo.set_locs(extra, force_include_bo_locs=True)
+    assert gpu.n_locs == 320
+    assert np.allclose(gpu.get_model(), cpu.get_model(), rtol=0, atol=blur_tol)
+    summed_gpu = Model(bos[:2], gpu=True) + Model(bos[2:], gpu=True)
+    summed_cpu = Model(bos[:2]) + Model(bos[2:])
+    assert summed_gpu.gpu is True
+    assert np.allclose(summed_gpu.get_model(), summed_cpu.get_model(), rtol=0, atol=blur_tol)
+
+
+@pytest.mark.gpu
+@needs_gpu
+def test_gpu_blur_far_from_sources_matches_numpy():
+    # far targets underflow float32 long before float64: the log-space fallback has to
+    # take over there, and the result must still match the numpy backend
+    rng = np.random.default_rng(3)
+    src = np.unique(rng.uniform(-20, 20, (12, 3)).round(1), axis=0)
+    z = rng.standard_normal((12, 12))
+    z = z + z.T
+    with np.errstate(divide='ignore'):
+        kwargs = dict(numerator=_to_log_complex(z), denominator=np.zeros((12, 12)), locs=src)
+        cpu, gpu = Model(**kwargs), Model(gpu=True, **kwargs)
+    far = np.array([[90., 0., 0.], [0., -150., 40.], [400., 400., 400.], [25., 25., 25.]])
+    for mo in (cpu, gpu):
+        mo.set_locs(far, force_include_bo_locs=True)
+    fi = _match_locs(gpu.get_locs().values, far)
+    z_cpu, z_gpu = cpu.get_model(z_transform=True), gpu.get_model(z_transform=True)
+    assert np.all(np.isfinite(off_diag(z_gpu)))
+    assert np.all(np.isfinite(off_diag(gpu.denominator)))
+    assert np.abs(z_cpu[fi]).max() > 0.1
+    assert np.abs(off_diag(z_gpu) - off_diag(z_cpu)).max() < _tolerances()[0]
+    assert np.allclose(off_diag(gpu.denominator), off_diag(cpu.denominator), rtol=1e-5, atol=1e-3)
+
+    # the same through the blur function itself
+    weights = _log_rbf(np.vstack((src, far)), src, width=20)
+    pos, neg, den = _to_log_complex(z).real, _to_log_complex(z).imag, np.zeros((12, 12))
+    out_cpu = _blur_corrmat(pos, neg, den, weights[12:], weights, backend=get_backend())
+    out_gpu = _blur_corrmat(pos, neg, den, weights[12:], weights, backend=get_backend(gpu=True))
+    assert np.all(np.isfinite(out_gpu[2])) and np.all(np.isfinite(out_cpu[2]))
+    assert np.allclose(out_gpu[2], out_cpu[2], rtol=1e-5, atol=1e-3)
+    assert out_cpu[2].min() < -20000         # far beyond float32 (and float64) in linear space
+    blurred_cpu = np.exp(out_cpu[0] - out_cpu[2]) - np.exp(out_cpu[1] - out_cpu[2])
+    blurred_gpu = np.exp(out_gpu[0] - out_gpu[2]) - np.exp(out_gpu[1] - out_gpu[2])
+    assert np.abs(blurred_gpu - blurred_cpu).max() < _tolerances()[0]
+
+
+@pytest.mark.gpu
+@needs_gpu
+def test_gpu_predict_matches_numpy_predict():
+    blur_tol, recon_tol = _tolerances()
+    locs, bos = _brains(400, 50, 4)
+    cpu = Model(bos, locs=locs)
+    gpu = Model(cpu, gpu=True)
+    assert gpu.gpu is True and np.array_equal(gpu.numerator, cpu.numerator)
+
+    rng = np.random.default_rng(9)
+    new = rng.uniform(-60, 60, (10, 3)).round(2)
+    obs_locs = np.vstack((locs[:30], new))
+    # enough samples for the product to run on the device
+    X = rng.standard_normal((6000, 5)) @ rng.standard_normal((5, 40)) + rng.standard_normal((6000, 40))
+    bo = se.Brain(data=X, locs=obs_locs, sample_rate=200)
+
+    p_cpu, p_gpu = cpu.get_predictor(obs_locs), gpu.get_predictor(obs_locs)
+    assert p_gpu.backend.name == 'torch' and p_cpu.backend.name == 'numpy'
+    assert X.shape[0] * p_gpu.weights.size >= p_gpu.min_device_size
+    assert np.allclose(p_gpu.std.values, p_cpu.std.values, rtol=0, atol=1e-3)
+
+    raw_cpu = cpu.predict(bo, zscore_output=False)
+    raw_gpu = gpu.predict(bo, zscore_output=False)
+    assert raw_gpu.get_data().shape == (6000, 410)
+    assert np.abs(raw_gpu.get_data().values - raw_cpu.get_data().values).max() < recon_tol
+    z_cpu, z_gpu = cpu.predict(bo), gpu.predict(bo)
+    assert np.abs(z_gpu.get_data().values - z_cpu.get_data().values).max() < recon_tol
+    assert z_gpu.label == z_cpu.label
+
+    # the device product alone, against the same weights applied with numpy
+    Y = (X - X.mean(axis=0)) / X.std(axis=0)
+    on_device = p_gpu.predict(Y, chunk_size=2500)
+    assert np.abs(on_device - Y @ p_gpu.weights.T).max() < recon_tol
+    # one sample at a time stays on the CPU and equals the batch
+    assert np.allclose(p_gpu.predict(Y[17]), on_device[17], rtol=0, atol=recon_tol)

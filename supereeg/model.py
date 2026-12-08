@@ -511,7 +511,9 @@ class Model:
         std : pandas.Series
             Only if return_std is True.  For each location of bo_p, the
             posterior standard deviation sqrt(1 - diag(K_ba pinv(K_aa) K_ab))
-            of the reconstruction (0 for observed locations), in the units of
+            of the reconstruction (0 for observed locations; a negative
+            variance, which a blurred model that is not positive semidefinite
+            can give, also counts as 0), in the units of
             the returned data: with zscore_output=True it is divided by the
             factor the reconstructed timeseries was divided by (with several
             sessions, the pooled factor sqrt(sum_s n_s sd_s**2 / sum_s n_s)

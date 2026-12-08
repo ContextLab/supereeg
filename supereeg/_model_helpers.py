@@ -949,8 +949,43 @@ def _eig_fun(M, fun):
     return (V * fun(w)) @ V.T
 
 
+def _karcher_mean(mats, w, M, tol, max_iter):
+    """
+    Affine-invariant mean of positive definite matrices by Riemannian gradient
+    descent from M.  A step along the mean log-map T is accepted only if it
+    makes the norm of T smaller; otherwise the step is halved (a full step can
+    oscillate for ill-conditioned matrices).
+    """
+    def mean_log_map(M):
+        inv_half = _eig_fun(M, lambda v: 1 / np.sqrt(v))
+        return sum(wi * _eig_fun(inv_half @ m @ inv_half, np.log) for wi, m in zip(w, mats))
+
+    T = mean_log_map(M)
+    norm = np.linalg.norm(T)
+    step = 1.0
+    for _ in range(max_iter):
+        if norm < tol:
+            return M
+        half = _eig_fun(M, np.sqrt)
+        candidate = half @ _eig_fun(step * T, np.exp) @ half
+        candidate = (candidate + candidate.T) / 2
+        new_T = mean_log_map(candidate)
+        new_norm = np.linalg.norm(new_T)
+        if new_norm < norm:
+            M, T, norm = candidate, new_T, new_norm
+            step = min(1.0, 1.5 * step)
+        else:
+            step /= 2
+            if step < 1e-8:  # no further progress is possible in floating point
+                break
+    if norm >= max(tol, 1e-6):
+        warnings.warn("average_corrmats(method='riemann') did not converge (norm of the mean log-map: %.3g)"
+                      % norm)
+    return M
+
+
 def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, normalize=True,
-                     tol=1e-12, max_iter=200):
+                     tol=1e-10, max_iter=500):
     """
     Average correlation matrices that share the same locations.
 
@@ -967,8 +1002,8 @@ def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, nor
         'logeuclid' : log-Euclidean mean, expm(sum_i w_i logm(R_i)).
 
         'riemann' : affine-invariant Riemannian (Karcher) mean, the matrix M
-        solving sum_i w_i logm(M^-1/2 R_i M^-1/2) = 0, found by fixed-point
-        iteration starting from the log-Euclidean mean.
+        solving sum_i w_i logm(M^-1/2 R_i M^-1/2) = 0, found by Riemannian
+        gradient descent (with step halving) from the log-Euclidean mean.
 
         'logeuclid' and 'riemann' treat each matrix as a point on the manifold
         of symmetric positive definite matrices and need every matrix to be
@@ -992,12 +1027,12 @@ def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, nor
         Has no effect for 'fisher'.
 
     tol : float
-        'riemann' stops when the Frobenius norm of the mean log-map falls
-        below tol
+        'riemann' stops when the Frobenius norm of the mean log-map
+        sum_i w_i logm(M^-1/2 R_i M^-1/2) falls below tol
 
     max_iter : int
         Maximum number of 'riemann' iterations; a warning is given if the
-        iteration has not converged by then
+        norm of the mean log-map is still above 1e-6 at the end
 
     Returns
     ----------
@@ -1047,17 +1082,7 @@ def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, nor
 
     M = _eig_fun(sum(wi * _eig_fun(m, np.log) for wi, m in zip(w, mats)), np.exp)
     if method == 'riemann':
-        for _ in range(max_iter):
-            half = _eig_fun(M, np.sqrt)
-            inv_half = _eig_fun(M, lambda v: 1 / np.sqrt(v))
-            T = sum(wi * _eig_fun(inv_half @ m @ inv_half, np.log) for wi, m in zip(w, mats))
-            M = half @ _eig_fun(T, np.exp) @ half
-            M = (M + M.T) / 2
-            if np.linalg.norm(T) < tol:
-                break
-        else:
-            warnings.warn("average_corrmats(method='riemann') did not converge in %d iterations "
-                          "(last step %.3g)" % (max_iter, np.linalg.norm(T)))
+        M = _karcher_mean(mats, w, M, tol, max_iter)
     if normalize:
         d = np.sqrt(np.diag(M))
         M = M / np.outer(d, d)
