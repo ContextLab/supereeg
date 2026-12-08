@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
     # .mo: the brain object is converted to a model first
     se.save(bo, os.path.join(tmpdir, 'example.mo'))
 
-    # .nii: the brain object is converted to a nifti image first
-    se.save(bo, os.path.join(tmpdir, 'example.nii'), template='gray')
+    # .nii: the brain object is converted to a nifti image first (here, its first 10 samples)
+    se.save(bo[:10], os.path.join(tmpdir, 'example.nii'), template='gray')
 
     print(sorted(os.listdir(tmpdir)))
 

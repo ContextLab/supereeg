@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+==============================
 Explore model add and subtract
-=============================
+==============================
 
 In this example, we show you how to add and subtract models.
 

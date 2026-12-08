@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+===============================
 Index and resample nifti object
-=============================
+===============================
 
 In this example, we load a brain object as a nifti object, index 5 timepoints, and resample the image
 in space and in time.

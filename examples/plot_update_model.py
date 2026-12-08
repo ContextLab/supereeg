@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+=====================================================================
 Create a model from scratch, and then update it with new subject data
-=============================
+=====================================================================
 
 In this example, we will simulate a model and update the model with the new data.
 First, we'll simulate 100 locations. Then, we will simulate

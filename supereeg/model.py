@@ -96,7 +96,7 @@ class Model:
         Fisher z-transformed correlations are averaged entry by entry, with
         blurring to common locations.  'logeuclid' and 'riemann': the members'
         correlation matrices are averaged as symmetric positive definite
-        matrices (see :func:`supereeg.model.average_corrmats`), each weighted
+        matrices (see :func:`supereeg.average_corrmats`), each weighted
         by its number of subjects; all members must then have identical
         locations.  The average is stored as an ordinary model.
     backend : {'auto', 'numpy', 'torch', 'cuda', 'mps'}
@@ -129,6 +129,12 @@ class Model:
         Width of the radial basis function
     meta : dict
         Meta data
+    date_created : str
+        Time the model was created
+    gpu : bool
+        Whether the best available GPU is used for the heavy linear algebra
+    backend : str
+        The backend that was asked for ('auto', 'numpy', 'torch', 'cuda' or 'mps')
 
     Returns
     -------
@@ -636,6 +642,13 @@ class Model:
         result's meta property 'stable' is False (subtraction can cancel
         most of the weight of a cell), and it cannot be updated further.
 
+        A cell of the result that keeps less than 1e-9 of the weight it had
+        in the first model is treated as cancellation noise and emptied (its
+        correlation is 0).  ``(a + b) - b`` therefore recovers a cell of
+        ``a`` only where ``a`` contributed more than that fraction of the
+        cell's weight, which can fail for cells that ``a`` reached only by
+        blurring from distant locations.
+
         Parameters
         ----------
         other : supereeg.Model
@@ -717,8 +730,8 @@ class Model:
         """
         Print info about the model object
 
-        Prints the number of electrodes, number of subjects, date created,
-        and any optional meta data.
+        Prints the number of locations, number of subjects, RBF width, date
+        created, and any optional meta data.
         """
         print('Number of locations: ' + str(self.n_locs))
         print('Number of subjects: ' + str(self.n_subs))
@@ -737,7 +750,8 @@ class Model:
         Parameters
         ----------
         savefile : str
-            File to save a large model's plot to
+            File to save the plot of a large model (2000 or more locations)
+            to; not used for smaller models
 
         show : bool
             If False, image not rendered (default : True)
@@ -774,7 +788,7 @@ class Model:
         Parameters
         ----------
         pdfpath : str
-            A name for the file.  If the file extension (.pdf) is not specified, it will be appended.
+            Path of a file to save the plot to (the plot is always displayed)
         """
         from ._data_helpers import _plot_locs_connectome, _plot_locs_hyp
 
@@ -796,9 +810,8 @@ class Model:
         fname : str or os.PathLike
             A name for the file.  If the file extension (.mo) is not specified,
             it will be appended.
-        compression : str
-            The kind of compression to use: 'gzip', 'lzf', 'blosc' (stored as
-            gzip) or None.
+        compression : str or None
+            The kind of compression to use: 'blosc' (default), 'gzip', 'lzf' or None.
         """
 
         mo = {

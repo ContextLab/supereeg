@@ -477,7 +477,7 @@ class Nifti2(_NiftiMixin, Nifti2Image):
         A (4, 4) affine matrix mapping array coordinates to coordinates in MNI coordinate space.
 
 
-    header : nibabel.nifti1.Nifti1Header
+    header : nibabel.nifti2.Nifti2Header
         Image metadata in the form of a header (optional parameter, use when creating nifti object from np.ndarray).
 
     kwargs :

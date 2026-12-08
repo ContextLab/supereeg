@@ -105,13 +105,17 @@ def load(fname, vox_size=None, return_type=None, sample_inds=None,
 
         Models :
 
-            pyFR_k10r20_20mm, pyFR_k10r20_6mm - models used for analyses from Owen LLW and Manning JR (2017)
-            Towards Human Super EEG. bioRxiv: 121020, at locations 20mm and 6mm apart
+            pyFR_k10r20_20mm, pyFR_k10r20_6mm - models used for analyses from Owen LLW, Muntianu TA,
+            Heusser AC, Daly PM, Scangos KW, Manning JR (2020) A Gaussian process model of human
+            electrocorticographic data. Cerebral Cortex 30(10): 5333-5345, at locations 20mm and 6mm apart
+            (pyFR_k10r20_20mm is the same model as example_model)
 
 
     vox_size : int, float or 3 values
 
-        Voxel size (mm) for resampling a nifti image
+        Voxel size (mm) for resampling a nifti image (also used when a nifti
+        image is loaded as a Brain object, or a Brain or Model object as a
+        nifti image)
 
     return_type : str
 

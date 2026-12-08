@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+=================================================
 Predict at chosen locations, with standard errors
-=============================
+=================================================
 
 ``Model.predict`` can reconstruct activity at any set of locations
 (``recon_locs``) and can return the posterior standard deviation of each

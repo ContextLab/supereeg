@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+==================================
 Model options: RBF width and masks
-=============================
+==================================
 
 When a model is built from data at other locations, the data are blurred out to
 the model's locations with a radial basis function (RBF).  This example shows

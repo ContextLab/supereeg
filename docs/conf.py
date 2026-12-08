@@ -1,11 +1,17 @@
 """Sphinx configuration for the supereeg documentation."""
 import os
 import sys
+import warnings
 from importlib.metadata import version as _version
 
 import matplotlib
 
 matplotlib.use('Agg')
+
+# The examples call the plot methods with their default show=True.  On the headless 'agg' backend that
+# builds the documentation, nilearn then warns that no window can be opened: keep that out of the pages.
+warnings.filterwarnings('ignore', message="You are using the 'agg' matplotlib backend")
+
 sys.path.insert(0, os.path.abspath('..'))
 sys.path.insert(0, os.path.abspath('.'))  # gallery_order.py
 
@@ -39,7 +45,8 @@ intersphinx_mapping = {
 
 master_doc = 'index'
 templates_path = ['_templates']
-exclude_patterns = ['_build', '**.ipynb_checkpoints', 'Thumbs.db', '.DS_Store']
+# sphinx-gallery writes a notebook next to each example page: nbsphinx must not treat those as documents
+exclude_patterns = ['_build', '**.ipynb_checkpoints', 'Thumbs.db', '.DS_Store', 'auto_examples/*.ipynb']
 pygments_style = 'sphinx'
 
 html_theme = 'furo'
@@ -58,6 +65,8 @@ sphinx_gallery_conf = {
     'within_subsection_order': 'gallery_order.ExampleOrder',
     'abort_on_example_error': True,
     'matplotlib_animations': True,
+    # show printed output and HTML representations, not the repr of the last expression (a figure)
+    'capture_repr': ('_repr_html_',),
 }
 
 
@@ -75,7 +84,7 @@ def _defined_in_supereeg(obj):
 def _skip_foreign_members(app, what, name, obj, skip, options):
     # supereeg.Nifti and supereeg.Nifti2 extend nibabel images, and the exceptions extend
     # built-in ones: document supereeg's own methods, not the ones the base classes define.
-    if what == 'class' and not _defined_in_supereeg(obj):
+    if what == 'class' and (name == 'ImageSlicer' or not _defined_in_supereeg(obj)):
         return True
     return None
 

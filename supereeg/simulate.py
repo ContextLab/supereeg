@@ -101,9 +101,9 @@ def simulate_model_bos(n_samples=1000, locs=None, sample_locs=None, cov='random'
         Sample rate (Hz)
 
     sessions : list
-        Sesssions
+        Sessions: one label per sample
 
-    meta : str
+    meta : dict
         Meta info
 
     noise : int or float
@@ -241,7 +241,7 @@ def simulate_bo(n_samples=1000, n_elecs=10, locs=None, cov='random',
         Sessions: one label per sample, or a number of sessions to split the
         samples into (as evenly as possible, in order)
 
-    meta : str
+    meta : dict
         Meta info
 
     noise : int or float

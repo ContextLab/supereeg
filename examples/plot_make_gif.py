@@ -43,6 +43,9 @@ before_nifti = bo.to_nii(template='gray', vox_size=20)
 # plot 3 consecutive timepoints
 reconstructed_nifti.plot_glass_brain(index=[0, 1, 2])
 
+# %%
+# Next we make the gifs and read the frames of one of them back in.
+
 # make gif, default time window is 0 to 10, but you can specify by setting a range with index
 # the .png files and the gif are written to the folder you pass (here a temporary folder)
 with tempfile.TemporaryDirectory() as gifpath:
@@ -57,7 +60,9 @@ with tempfile.TemporaryDirectory() as gifpath:
 # close the figures of the single frames
 plt.close('all')
 
-# show the frames of the gif as an animation
+# %%
+# Finally we show the frames of the gif as an animation.
+
 fig, ax = plt.subplots(figsize=(8, 3))
 ax.axis('off')
 fig.subplots_adjust(left=0, right=1, bottom=0, top=1)

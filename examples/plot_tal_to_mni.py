@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+===================================
 Convert from talairach to MNI space
-=============================
+===================================
 
 This example converts electrodes locations from talairach to MNI space.
 

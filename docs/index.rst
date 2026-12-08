@@ -1,5 +1,5 @@
 **supereeg**: A Python toolbox for inferring whole-brain activity from sparse ECoG recordings
-============================================================================================
+=============================================================================================
 
 .. image:: _static/example_model.gif
     :width: 400pt

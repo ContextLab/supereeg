@@ -537,8 +537,8 @@ class Brain:
         """
         Print info about the brain object
 
-        Prints the number of electrodes, recording time, number of recording
-        sessions, events, date created, and any optional meta data.
+        Prints the number of electrodes, recording time, sample rate, number
+        of recording sessions, events, date created, and any optional meta data.
         """
         self.update_info()
         print('Number of electrodes: ' + str(self.n_elecs))
