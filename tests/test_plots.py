@@ -49,8 +49,9 @@ def _n_lines(fig):
 
 
 def test_default_extension():
-    assert _path_with_default_extension('a/b', '.png') == os.path.join('a', 'b.png')
-    assert _path_with_default_extension('a/b.pdf', '.png') == os.path.join('a', 'b.pdf')
+    # the path is kept as given (separators included); only the extension is added
+    assert _path_with_default_extension('a/b', '.png') == 'a/b.png'
+    assert _path_with_default_extension('a/b.pdf', '.png') == 'a/b.pdf'
     assert _path_with_default_extension(os.path.join('a.dir', 'b'), '.pdf') == os.path.join('a.dir', 'b.pdf')
 
 
@@ -246,6 +247,9 @@ def test_gifs(nifti, tmp_path):
     assert gif == os.path.join(str(out), 'glass.gif')
     assert sorted(os.listdir(out)) == ['0000.png', '0001.png', '0002.png', 'glass.gif']
     assert _gif_frames(gif)[0] == 3 and _png(out / '0001.png')[1] > 10
+    # the frames share one color scale, so a volume with larger values is drawn darker
+    darkness = [255 - np.asarray(Image.open(out / ('000%d.png' % k)).convert('L'), dtype=float) for k in range(3)]
+    assert darkness[0].sum() < darkness[1].sum() < darkness[2].sum()
     default_name = make_gif_pngs(nifti, str(out), index=[1, 3])
     assert os.path.basename(default_name) == 'gif_1_3.gif' and _gif_frames(default_name)[0] == 2
     single = nifti.make_gif(out, index=2, name='single')

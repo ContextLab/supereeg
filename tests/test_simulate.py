@@ -292,6 +292,25 @@ def test_create_cov_random_no_locs():
     assert c.shape == (10, 10)
 
 
+N_CONTINGENCY = 20000
+
+
+def _population_corr(model, bo_sample, recon, c, cols):
+    """
+    Correlation between the truth and its reconstruction in the limit of many samples: for
+    reconstruction weights W = K_ba pinv(K_aa) and true correlations C (in the order of the
+    reconstruction's locations), diag(W C_ab) / sqrt(diag(W C_aa W')).
+    """
+    ref = model.copy()
+    ref.set_locs(bo_sample.get_locs(), force_include_bo_locs=True)
+    K = ref.get_model()
+    a = _match_locs(ref.get_locs().values, bo_sample.get_locs().values)
+    b = np.setdiff1d(np.arange(K.shape[0]), a)
+    W = K[np.ix_(b, a)] @ np.linalg.pinv(K[np.ix_(a, a)])
+    C = c[np.ix_(cols, cols)]
+    return np.einsum('ij,ji->i', W, C[np.ix_(a, b)]) / np.sqrt(np.einsum('ij,jk,ik->i', W, C[np.ix_(a, a)], W))
+
+
 def _contingency(mo_rows, sub_rows):
     """
     Shared setup of the electrode contingency tests: five gray matter locations,
@@ -316,7 +335,9 @@ def _contingency(mo_rows, sub_rows):
     model = se.Model(data=c[np.ix_(mo_rows, mo_rows)], locs=mo_locs, n_subs=1)
 
     # a brain object with all five locations: the truth
-    bo = se.simulate_bo(n_samples=1000, sample_rate=1000, locs=gray_locs, cov=c, noise=noise,
+    # enough samples that sampling error (about 1 / sqrt(n)) is small next to the tolerances
+    # below, whatever samples the platform's linear algebra library draws for this seed
+    bo = se.simulate_bo(n_samples=N_CONTINGENCY, sample_rate=1000, locs=gray_locs, cov=c, noise=noise,
                         random_seed=random_seed)
 
     # the patient has electrodes at sub_rows only
@@ -353,15 +374,17 @@ def test_electrode_contingencies_1_null_set():
     # out to them
     model, bo_sample, recon, zrecon, std, actual, c, cols = _contingency([0, 2, 3], [1, 4])
     assert model.n_locs == 3
-    assert recon.data.shape == (1000, 5)
+    assert recon.data.shape == (N_CONTINGENCY, 5)
     a, b = _check_against_gp_formula(model, bo_sample, recon, zrecon)
     assert len(b) == 3
 
     corr_vals = _corr_column(actual, zrecon.data.values)
     assert np.allclose(corr_vals[a], 1)
-    # with this seed the three reconstructed locations correlate 0.56, 0.87 and 0.83 with the truth
-    assert np.all(corr_vals[b] > 0.5)
-    assert corr_vals[b].mean() > 0.7
+    # the reconstructions correlate with the truth as the blurred model's weights and the true
+    # correlations say they should (about 0.5, 0.9 and 0.85), up to sampling error
+    expected_corr = _population_corr(model, bo_sample, recon, c, cols)
+    assert np.all(expected_corr > 0.4) and expected_corr.mean() > 0.7
+    assert np.allclose(corr_vals[b], expected_corr, atol=0.03)
     assert np.all(corr_vals <= 1)
 
 
@@ -391,7 +414,7 @@ def test_electrode_contingencies_3_locations_can_subset():
     # one electrode is at a model location, the other is not
     model, bo_sample, recon, zrecon, std, actual, c, cols = _contingency([0, 1, 2, 4], [3, 1])
     assert model.n_locs == 4
-    assert recon.data.shape == (1000, 5)
+    assert recon.data.shape == (N_CONTINGENCY, 5)
     a, b = _check_against_gp_formula(model, bo_sample, recon, zrecon)
     assert len(a) == 2 and len(b) == 3
 

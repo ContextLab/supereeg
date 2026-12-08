@@ -101,6 +101,8 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   3D and 4D round trips, co-located electrodes, locations outside the volume).
 - HDF5 round trips are exact (types, nested containers, strings, complex
   arrays) and files are written atomically.
+- `make_gif` draws all frames with one color scale (each frame used to be
+  scaled to its own largest value), and closes the figures it creates.
 - `plot_locs` and `plot_data` work with current nilearn, matplotlib and
   seaborn.
 - Loading with `sample_inds` / `loc_inds` reads only the requested part of

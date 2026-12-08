@@ -1,7 +1,6 @@
 import os
 import supereeg as se
 import numpy as np
-import pandas as pd
 import nibabel as nib
 
 nii = se.load('example_nifti')

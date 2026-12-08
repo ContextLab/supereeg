@@ -286,8 +286,10 @@ def test_load_slice_reads_only_the_requested_chunks(tmp_path):
     data = np.random.RandomState(0).randn(4000, 50)
     with h5py.File(path, 'w') as f:
         f.create_dataset('data', data=data, chunks=(100, 50))
-        offsets = []
-        f['data'].id.chunk_iter(lambda info: offsets.append((info.chunk_offset[0], info.byte_offset, info.size)))
+        dsid = f['data'].id
+        chunks = [dsid.get_chunk_info(k) for k in range(dsid.get_num_chunks())]
+        offsets = [(info.chunk_offset[0], info.byte_offset, info.size) for info in chunks]
+        assert len(offsets) == 40
     raw = bytearray(path.read_bytes())
     for first_row, byte_offset, size in offsets:
         if first_row >= 200:

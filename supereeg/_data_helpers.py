@@ -2,6 +2,7 @@
 Helpers for Brain and Nifti objects: conversion between electrodes and voxels,
 spatial and temporal resampling, kurtosis filtering, and plotting.
 """
+import inspect
 import os
 import tempfile
 import warnings
@@ -231,8 +232,11 @@ def _resample_nii(x, target_res, precision=5, interpolation='linear'):
         warnings.simplefilter('ignore')
         if np.any(fwhm > 0):
             img = image.smooth_img(img, fwhm=fwhm)
+        # copy_header and force_resample exist only in newer nilearn, where leaving them out warns
+        accepted = inspect.signature(image.resample_img).parameters
+        extra = {k: True for k in ('copy_header', 'force_resample') if k in accepted}
         resampled = image.resample_img(img, target_affine=target_affine, target_shape=target_shape,
-                                       interpolation=interpolation, copy_header=True, force_resample=True)
+                                       interpolation=interpolation, **extra)
     return Nifti(np.asarray(resampled.get_fdata()), target_affine)
 
 
@@ -561,7 +565,9 @@ def make_gif_pngs(nifti, gif_path, index=range(100, 200), name=None, **kwargs):
         Name for gif, default is None and will name the file based on the time windows
 
     kwargs :
-        Passed to ``nilearn.plotting.plot_glass_brain``
+        Passed to ``nilearn.plotting.plot_glass_brain``.  Unless ``vmax`` is
+        given, all frames share one color scale: the largest absolute value
+        in the plotted timepoints.
 
     Returns
     -------
@@ -571,6 +577,11 @@ def make_gif_pngs(nifti, gif_path, index=range(100, 200), name=None, **kwargs):
     """
     gif_path = os.fspath(gif_path)
     index = list(index)
+    if kwargs.get('vmax') is None and index:
+        # one color scale for the whole animation, so that frames can be compared
+        values = np.asarray(image.index_img(nifti, index).get_fdata())
+        if np.any(np.isfinite(values)):
+            kwargs['vmax'] = float(np.nanmax(np.abs(values[np.isfinite(values)])))
     frames = []
     for i in index:
         nii_i = image.index_img(nifti, i)

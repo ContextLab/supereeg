@@ -12,7 +12,6 @@ from supereeg.helpers import _std, _gray, _resample_nii, _apply_by_file_index, _
     _timeseries_recon, _chunker, \
     _corr_column, _normalize_Y, _near_neighbor, _vox_size, _count_overlapping, _resample, \
     _nifti_to_brain, _brain_to_nifti, _to_log_complex, _to_exp_real, _logsubexp
-from supereeg.model import _recover_model
 
 locs = np.array([[-61., -77.,  -3.],
                  [-41., -77., -23.],
