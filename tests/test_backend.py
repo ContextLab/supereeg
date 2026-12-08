@@ -85,6 +85,7 @@ def test_numpy_backend_products():
     assert np.allclose(be.matmul(A, B.T), A @ B.T)
 
 
+@pytest.mark.optional
 def test_torch_backend_on_cpu_or_gpu_matches_numpy():
     # backend='torch' always resolves: to the best GPU, or to torch on the CPU
     be = get_backend(backend='torch')
@@ -101,6 +102,7 @@ def test_torch_backend_on_cpu_or_gpu_matches_numpy():
     assert be.device in repr(be)
 
 
+@pytest.mark.optional
 def test_torch_float64_device_matches_numpy_closely():
     # torch on the CPU computes in float64, like a CUDA device does: no float32 allowance
     from supereeg._lazy import ensure_torch
@@ -124,6 +126,7 @@ def test_torch_float64_device_matches_numpy_closely():
     assert np.allclose(be.matmul(z, z), z @ z, atol=1e-10)
 
 
+@pytest.mark.optional
 def test_unavailable_device_is_an_error_or_a_warning():
     from supereeg._lazy import ensure_torch
     torch = ensure_torch()

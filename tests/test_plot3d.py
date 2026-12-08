@@ -5,7 +5,7 @@ from PIL import Image
 
 import supereeg as se
 
-pytestmark = pytest.mark.network
+pytestmark = [pytest.mark.network, pytest.mark.optional]
 
 
 def _locs_and_corr():

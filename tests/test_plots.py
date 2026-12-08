@@ -180,6 +180,7 @@ def test_location_and_model_plot_locs(tmp_path):
     assert os.listdir(tmp_path) == ['location.pdf']
 
 
+@pytest.mark.optional
 def test_many_locations_use_hypertools(tmp_path):
     rng = np.random.RandomState(0)
     many = rng.uniform(-60, 60, size=(10001, 3))

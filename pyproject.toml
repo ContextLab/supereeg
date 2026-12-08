@@ -77,4 +77,5 @@ markers = [
   "gpu: requires a GPU backend (torch with CUDA or MPS)",
   "slow: long-running test",
   "network: downloads data from the internet",
+  "optional: needs an optional dependency (torch, htfa or hypertools), installed on first use",
 ]

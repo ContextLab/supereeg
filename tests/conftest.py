@@ -28,6 +28,13 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'network: downloads data from the internet')
 
 
+def pytest_collection_modifyitems(items):
+    # every GPU test needs torch, which is an optional dependency
+    for item in items:
+        if item.get_closest_marker('gpu') is not None:
+            item.add_marker(pytest.mark.optional)
+
+
 @pytest.fixture(autouse=True)
 def close_figures():
     """Close the figures a test leaves open."""
