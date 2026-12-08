@@ -793,7 +793,7 @@ class Model:
 
         Parameters
         ----------
-        fname : str
+        fname : str or os.PathLike
             A name for the file.  If the file extension (.mo) is not specified,
             it will be appended.
         compression : str
@@ -812,10 +812,9 @@ class Model:
             'mask': self.mask
         }
 
-        if fname[-3:] != '.mo':
-            fname += '.mo'
+        from ._data_helpers import _path_with_default_extension
 
-        save_dict_to_hdf5(fname, mo, compression=compression)
+        save_dict_to_hdf5(_path_with_default_extension(fname, '.mo'), mo, compression=compression)
 
 
 ###################################

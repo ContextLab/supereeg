@@ -153,3 +153,28 @@ def test_save_errors(brain, template, tmp_path):
     # an unknown extension is kept, and the object's own extension is added
     save(brain, tmp_path / 'recording.v2')
     assert os.listdir(tmp_path) == ['recording.v2.bo']
+
+
+def test_model_save_accepts_path_objects(tmp_path):
+    import pathlib
+    data = np.array([[1., .5, .2], [.5, 1., -.3], [.2, -.3, 1.]])
+    locs = np.array([[0., 0., 0.], [10., 0., 0.], [0., 10., 0.]])
+    model = se.Model(data=data, locs=locs, n_subs=2)
+    target = pathlib.Path(tmp_path) / 'as_path'
+    model.save(target)
+    assert (tmp_path / 'as_path.mo').exists()
+    loaded = se.load(tmp_path / 'as_path.mo')
+    assert np.allclose(loaded.get_model(), model.get_model()) and loaded.n_subs == 2
+    model.save(tmp_path / 'named.mo')
+    assert (tmp_path / 'named.mo').exists() and not (tmp_path / 'named.mo.mo').exists()
+
+
+def test_public_api_is_exported():
+    for name in ('Brain', 'Model', 'Nifti', 'Nifti2', 'Location', 'Predictor', 'UnstableModelError',
+                 'DownloadError', 'load', 'save', 'get_data_dir', 'simulate_locations',
+                 'simulate_model_bos', 'simulate_model_data', 'simulate_bo', 'create_cov', 'tal2mni',
+                 'average_corrmats', 'set_autoinstall', 'require'):
+        assert name in se.__all__ and callable(getattr(se, name)), name
+    # nothing leaks in from the submodules' own imports
+    assert not any(hasattr(se, leaked) for leaked in ('np', 'pd', 'scipy', 'datasets', 'blur'))
+    assert se.__version__ == '0.3.0'
