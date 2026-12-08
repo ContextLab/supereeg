@@ -1,6 +1,5 @@
 from __future__ import print_function
 from __future__ import division
-from past.utils import old_div
 import supereeg as se
 import glob
 from supereeg.helpers import *
@@ -110,14 +109,14 @@ def test_z_score():
 
 def test_int_z2r():
     z = 1
-    test_val = old_div((np.exp(2 * z) - 1), (np.exp(2 * z) + 1))
+    test_val = (np.exp(2 * z) - 1) / (np.exp(2 * z) + 1)
     input_val = _z2r(z)
     assert isinstance(input_val, (float, int))
     assert test_val == input_val
 
 def test_array_z2r():
     z = np.array([1, 2, 3])
-    test_val = old_div((np.exp(2 * z) - 1), (np.exp(2 * z) + 1))
+    test_val = (np.exp(2 * z) - 1) / (np.exp(2 * z) + 1)
     test_fun = _z2r(z)
     assert isinstance(test_fun, np.ndarray)
     assert np.allclose(test_val, test_fun)
