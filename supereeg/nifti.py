@@ -1,75 +1,68 @@
-from __future__ import division
-from __future__ import print_function
-
 import numpy as np
-import six # Python 2 and 3 compatibility
 from nibabel import Nifti1Image, Nifti2Image
+from nibabel.spatialimages import SpatialFirstSlicer
 from nilearn.image import concat_imgs, index_img
 from nilearn import plotting as ni_plt
 from .helpers import make_gif_pngs, make_sliced_gif_pngs, make_slices
 from .brain import Brain
 
-class Nifti(Nifti1Image):
+
+class _NiftiSlicer(SpatialFirstSlicer):
     """
-    Nifti class for the supereeg package.  Extends the Nibabel.Nifti1Image class.
+    Slicer for supereeg Nifti images.
 
-    Parameters
-    ----------
-
-    data : object or path to Nifti1Image, supereeg.Brain, supereeg.Model, supereeg.Nifti or np.ndarray
-
-        Data can be a nifti image (either supereeg.Nifti or path to Nifti1Image), supereeg.Brain object,
-        supereeg.Model object, or a np.ndarray an N-D array containing the image data
-
-
-    affine : np.ndarray
-
-        A (4, 4) affine matrix mapping array coordinates to coordinates in MNI coordinate space.
-
-
-    header : nibabel.nifti1.Nifti1Header
-        Image metadata in the form of a header (optional parameter, use when creating nifti object from np.ndarray).
-
-
-    Returns
-    ----------
-
-    nii : supereeg.Nifti
-        Instance of Nifti data class, (nibabel.nifti1.Nifti1Image subclass)
-
+    nibabel only allows slicing of 4D images whose *exact* type is on its list
+    of spatial-axes-first image classes, which excludes subclasses.  NIfTI
+    images always store their spatial axes first, so the check is skipped.
     """
 
+    def __init__(self, img):
+        self.img = img
 
-    def __init__(self, data, affine=None, **kwargs):
+
+class _NiftiMixin(object):
+    """
+    Constructor and methods shared by supereeg.Nifti and supereeg.Nifti2
+    """
+
+    ImageSlicer = _NiftiSlicer
+
+    def __init__(self, data, affine=None, header=None, **kwargs):
 
         from .load import load, datadict
         from .brain import Brain
         from .model import Model
 
-        if isinstance(data, six.string_types):
+        # arguments that nibabel's image constructor understands; everything
+        # else is passed along to Brain.to_nii
+        nib_kwargs = {k: kwargs.pop(k) for k in ('extra', 'file_map', 'dtype') if k in kwargs}
+
+        if isinstance(data, str):
             if data in datadict.keys():
                 data = load(data)
             else:
-                image = Nifti1Image.load(data)
-                super(Nifti, self).__init__(image.dataobj, image.affine)
+                data = self._nib_class.load(data)
+
+        if isinstance(data, Model):
+            data = Brain(data)
+
+        if isinstance(data, Brain):
+            data = data.to_nii(**kwargs)
 
         if isinstance(data, np.ndarray):
             if affine is None:
                 raise IOError("If data is provided as array, affine must also be provided")
-            else:
-                super(Nifti,self).__init__(data,affine,**kwargs)
+            super(_NiftiMixin, self).__init__(data, affine, header, **nib_kwargs)
 
-        elif isinstance(data, Nifti):
-            super(Nifti, self).__init__(data.dataobj, data.affine)
+        elif isinstance(data, (Nifti1Image, Nifti2Image)):
+            if affine is None:
+                affine = data.affine
+            if header is None:
+                header = data.header
+            super(_NiftiMixin, self).__init__(data.dataobj, affine, header, **nib_kwargs)
 
-        elif isinstance(data, Brain):
-            data = data.to_nii(**kwargs)
-            super(Nifti, self).__init__(data.dataobj, data.affine)
-
-        elif isinstance(data, Model):
-            bo = Brain(data)
-            data = bo.to_nii(**kwargs)
-            super(Nifti, self).__init__(data.dataobj, data.affine)
+        else:
+            raise TypeError('Unsupported data type for creating a Nifti object: ' + str(type(data)))
 
     def info(self):
         """
@@ -261,9 +254,10 @@ class Nifti(Nifti1Image):
         """
         self.to_filename(filepath)
 
-class Nifti2(Nifti2Image):
+
+class Nifti(_NiftiMixin, Nifti1Image):
     """
-    Nifti class for the supereeg package.  Extends the Nibabel.Nifti2Image class.
+    Nifti class for the supereeg package.  Extends the Nibabel.Nifti1Image class.
 
     Parameters
     ----------
@@ -291,34 +285,37 @@ class Nifti2(Nifti2Image):
 
     """
 
+    _nib_class = Nifti1Image
 
-    def __init__(self, data, affine=None, **kwargs):
 
-        from .load import load, datadict
-        from .brain import Brain
-        from .model import Model
+class Nifti2(_NiftiMixin, Nifti2Image):
+    """
+    Nifti class for the supereeg package.  Extends the Nibabel.Nifti2Image class.
 
-        if isinstance(data, six.string_types):
-            if data in datadict.keys():
-                data = load(data)
-            else:
-                image = Nifti1Image.load(data)
-                super(Nifti2, self).__init__(image.dataobj, image.affine)
+    Parameters
+    ----------
 
-        if isinstance(data, np.ndarray):
-            if affine is None:
-                raise IOError("If data is provided as array, affine must also be provided")
-            else:
-                super(Nifti2,self).__init__(data,affine,**kwargs)
+    data : object or path to Nifti1Image, supereeg.Brain, supereeg.Model, supereeg.Nifti or np.ndarray
 
-        elif isinstance(data, Nifti):
-            super(Nifti2, self).__init__(data.dataobj, data.affine)
+        Data can be a nifti image (either supereeg.Nifti or path to Nifti1Image), supereeg.Brain object,
+        supereeg.Model object, or a np.ndarray an N-D array containing the image data
 
-        elif isinstance(data, Brain):
-            data = data.to_nii(**kwargs)
-            super(Nifti2, self).__init__(data.dataobj, data.affine)
 
-        elif isinstance(data, Model):
-            bo = Brain(data)
-            data = bo.to_nii(**kwargs)
-            super(Nifti2, self).__init__(data.dataobj, data.affine)
+    affine : np.ndarray
+
+        A (4, 4) affine matrix mapping array coordinates to coordinates in MNI coordinate space.
+
+
+    header : nibabel.nifti1.Nifti1Header
+        Image metadata in the form of a header (optional parameter, use when creating nifti object from np.ndarray).
+
+
+    Returns
+    ----------
+
+    nii : supereeg.Nifti2
+        Instance of Nifti2 data class, (nibabel.nifti2.Nifti2Image subclass)
+
+    """
+
+    _nib_class = Nifti2Image

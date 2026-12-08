@@ -26,7 +26,7 @@ from PIL import Image
 
 from nilearn import plotting as ni_plt
 from nilearn import image, datasets
-from nilearn.input_data import NiftiMasker
+from nilearn.maskers import NiftiMasker
 from scipy.stats import kurtosis, zscore, pearsonr
 from scipy.spatial.distance import pdist
 from scipy.spatial.distance import cdist
