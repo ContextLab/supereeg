@@ -1,16 +1,16 @@
 """Import optional dependencies, installing them on first use.
 
-The work is done by `snoozy-snake <https://github.com/ContextLab/snoozy-snake>`_;
+The work is done by `snoozy <https://github.com/ContextLab/snoozy-snake>`_;
 this module binds it to supereeg's own extras (see ``pyproject.toml``).
 
 Installation can be switched off with ``supereeg.set_autoinstall(False)``, or
 by setting the environment variable ``SUPEREEG_AUTO_INSTALL`` (or
-``SNOOZY_SNAKE_AUTO_INSTALL``, which applies to every package that uses
-snoozy-snake) to ``0``. A missing package then raises ``ImportError`` with the
+``SNOOZY_AUTO_INSTALL``, which applies to every package that uses
+snoozy) to ``0``. A missing package then raises ``ImportError`` with the
 ``pip`` command that installs it.
 """
 
-from snoozy_snake import LazyImporter, RestartRequiredError
+from snoozy import LazyImporter, RestartRequiredError
 
 __all__ = [
     "RestartRequiredError",
