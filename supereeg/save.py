@@ -46,7 +46,7 @@ def save(obj, fname, template=None, compression='blosc'):
         Compression of .bo, .mo and .locs files: 'blosc' (default), 'gzip', 'lzf' or None
 
     Returns
-    ----------
+    -------
     saved : supereeg.Brain, supereeg.Model, supereeg.Nifti or supereeg.Location
         The object that was written, after any conversion: what
         ``supereeg.load(fname)`` gives back

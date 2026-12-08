@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-=============================
+=====================================================================
 Create a model from scratch, and then update it with new subject data
-=============================
+=====================================================================
 
 In this example, we will simulate a model and update the model with the new data.
-First, we'll load in some example locations. Then, we will simulate
+First, we'll simulate 100 locations. Then, we will simulate
 correlational structure (a toeplitz matrix) to impose on our simulated data.
-We simulate 3 brain objects by sampling 10 locations from example_locs and
+We simulate 3 brain objects by sampling 10 locations from the simulated locations and
 create a model from these brain objects. Then, we will simulate an additional
 brain object and use the model.update method to update an existing model with
 new data.
@@ -32,9 +32,9 @@ R = se.create_cov(cov='toeplitz', n_elecs=len(locs))
 model_bos = [se.simulate_model_bos(n_samples=1000, sample_rate=1000, locs=locs, sample_locs=10, cov='toeplitz')
              for x in range(3)]
 
-# create the model object
-model = se.Model(data=model_bos, locs=locs, n_subs=3)
-model.plot_data()
+# create the model object (the 3 subjects are counted automatically)
+model = se.Model(data=model_bos, locs=locs)
+model.info()
 
 # brain object locations subsetted
 sub_locs = locs.sample(10).sort_values(['x', 'y', 'z'])
@@ -44,6 +44,7 @@ bo = se.simulate_bo(n_samples=1000, sample_rate=1000, locs=sub_locs, cov='toepli
 
 # update the model
 new_model = model.update(bo, inplace=False)
+new_model.info()
 
 # initialize subplots
 f, (ax1, ax2) = plt.subplots(1, 2)

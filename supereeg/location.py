@@ -27,7 +27,7 @@ def _rows_in(rows, reference):
         n x 3 array of locations
 
     Returns
-    ----------
+    -------
     found : numpy.ndarray
         Boolean array of length m: True where the row is one of the rows of ``reference``
     """
@@ -88,7 +88,7 @@ class Location:
         Time created
 
     Returns
-    ----------
+    -------
 
     lo : supereeg.Location
         Instance of Location data object
@@ -171,7 +171,7 @@ class Location:
             The locations to add
 
         Returns
-        ----------
+        -------
         lo : supereeg.Location
             A new object holding every location of both sets, once.  This
             object is not changed.
@@ -190,7 +190,7 @@ class Location:
             The other set of locations
 
         Returns
-        ----------
+        -------
         result : bool
             Whether every location of this object is one of x's locations
         """
@@ -207,7 +207,7 @@ class Location:
             The other set of locations
 
         Returns
-        ----------
+        -------
         result : bool
             Whether every one of x's locations is a location of this object
         """
@@ -230,7 +230,7 @@ class Location:
         Gets locations from location object
 
         Returns
-        ----------
+        -------
         locs : pandas.DataFrame
             A copy of the locations (x, y, z), in MNI space
         """
@@ -241,7 +241,7 @@ class Location:
         Return a function that maps other objects onto these locations
 
         Returns
-        ----------
+        -------
         mapper : function
             ``mapper(obj, **kwargs)`` returns a new object holding ``obj``'s
             data at these locations, computed with the object's own
@@ -282,7 +282,7 @@ class Location:
             If True (default), display the figure
 
         Returns
-        ----------
+        -------
         display : nilearn display
             The glass brain display (a hypertools figure for more than 10000 locations)
         """
@@ -331,7 +331,7 @@ class Location:
             Fields of a saved Location object
 
         Returns
-        ----------
+        -------
         lo : supereeg.Location
             The Location object
         """

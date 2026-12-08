@@ -99,7 +99,7 @@ class Predictor:
             Output locations to keep
 
         Returns
-        ----------
+        -------
         predictor : Predictor
         """
         inds = np.arange(self.n_recon)[np.asarray(inds)]
@@ -121,7 +121,7 @@ class Predictor:
             Number of samples reconstructed at a time for large batches
 
         Returns
-        ----------
+        -------
         X : ndarray
             n_recon values for one sample, or samples x n_recon for a batch,
             in the order of ``recon_locs``.  This is the conditional mean, on

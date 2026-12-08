@@ -36,7 +36,7 @@ def _z2r(z):
         Fisher z-transformed correlation value(s); +/-inf map to +/-1
 
     Returns
-    ----------
+    -------
     result : scalar or ndarray
         Correlation value(s)
 
@@ -57,7 +57,7 @@ def _r2z(r):
         give nan.
 
     Returns
-    ----------
+    -------
     result : scalar or ndarray
         Fisher z-transformed correlation value(s)
 
@@ -87,7 +87,7 @@ def _log_rbf(to_coords, from_coords, width=20):
         RBF width (in mm**2); the weight falls to 1/e at d = sqrt(width)
 
     Returns
-    ----------
+    -------
     results : ndarray
         to_coords.shape[0] by from_coords.shape[0] matrix of log weights
 
@@ -111,7 +111,7 @@ def tal2mni(r):
 
 
     Returns
-    ----------
+    -------
     results : ndarray
         Coordinate locations (MNI space), rounded to 2 decimals
 
@@ -144,7 +144,7 @@ def _to_log_complex(X):
     X : numpy array to take the log of
 
     Returns
-    ----------
+    -------
     log_X_complex : complex128 array, the log of X
     """
     X = np.asarray(X, dtype=np.float64)
@@ -206,7 +206,7 @@ def _logsubexp(x, y):
         Log complex array (or a real array holding the log of positive values)
 
     Returns
-    ----------
+    -------
     z : Numpy array
         Log complex array of exp(x) - exp(y), each entry holding either a
         positive or a negative part
@@ -338,7 +338,7 @@ def _blur_corrmat(pos, neg, den, weights_new, weights_all, backend=None, mask=No
         location; that entry is not checked for precision (default: none)
 
     Returns
-    ----------
+    -------
     pos, neg, den : ndarray
         new x targets log-space rows of the blurred numerator parts and
         denominator
@@ -414,7 +414,7 @@ def _zscore_by_session(data, sessions, columns=None, return_scale=False):
         over sessions s (1 for columns that were not z-scored)
 
     Returns
-    ----------
+    -------
     z : ndarray
         The z-scored data (float64).  A column that is constant within a
         session is set to 0 there.
@@ -454,7 +454,7 @@ def _brain_corrmat(bo):
     bo : Brain object
 
     Returns
-    ----------
+    -------
     results : ndarray
         electrodes x electrodes correlation matrix with a unit diagonal
     """
@@ -497,7 +497,7 @@ def _gp_weights(Kaa, Kba):
         reconstructed x observed correlations
 
     Returns
-    ----------
+    -------
     weights : ndarray
         reconstructed x observed matrix Kba pinv(Kaa); the reconstruction of
         z-scored samples Y (samples x observed) is Y @ weights.T
@@ -506,7 +506,7 @@ def _gp_weights(Kaa, Kba):
         1 - diag(Kba pinv(Kaa) Kab), one value per reconstructed location
 
     Notes
-    ----------
+    -----
     The pseudo-inverse comes from a float64 eigendecomposition of Kaa on the
     CPU; eigenvalues smaller in magnitude than 10 * n * eps * (the largest)
     are treated as zero, which keeps the reconstruction exact for
@@ -550,7 +550,7 @@ def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_i
         the locations to return
 
     Returns
-    ----------
+    -------
     results : ndarray
         samples x locations array: all model locations, or only the
         reconstructed locations picked by recon_loc_inds.  Each column is
@@ -606,7 +606,7 @@ def _chunker(iterable, chunksize, fillvalue=None):
         Value used to pad the last chunk
 
     Returns
-    ----------
+    -------
     results : list of tuples
         Chunked timeseries
 
@@ -632,7 +632,7 @@ def _reconstruct_activity(Y, Kba, Kaa_inv, recon_loc_inds=None):
         Indices of the unknown locations to return (default: all)
 
     Returns
-    ----------
+    -------
     results : ndarray
         samples x unknown locations reconstructed timeseries
 
@@ -658,7 +658,7 @@ def model_compile(data):
         Compiles model objects
 
     Returns
-    ----------
+    -------
     model : Model object
         A new updated model object
 
@@ -715,7 +715,7 @@ def _near_neighbor(bo, mo, match_threshold='auto'):
         Euclidean distance (in mm)
 
     Returns
-    ----------
+    -------
     bo : Brain object
         A new brain object whose locations are model locations; the original
         locations of the electrodes it keeps are in its ``orig_locs`` attribute.
@@ -780,7 +780,7 @@ def _unique(X):
     X : numpy array or pandas dataframe with electrode locations
 
     Returns
-    ----------
+    -------
     unique_X : the sorted unique rows of X
 
     unique_inds : the indices of X such that X[unique_inds, :] == unique_X (or X.iloc[unique_inds] == unique_X)
@@ -813,7 +813,7 @@ def _union(X, Y):
     Y : numpy array or pandas dataframe with electrode locations
 
     Returns
-    ----------
+    -------
     XY: the unique values of X and Y stacked together in the same format.  If either X or Y is a dataframe, then XY
         is a dataframe with the same columns.  Otherwise XY is a numpy array.
     """
@@ -869,7 +869,7 @@ def _match_locs(source, target):
         Locations to look up (one per row)
 
     Returns
-    ----------
+    -------
     inds : ndarray of int
         For each row of target, the index of the first identical row of
         source, or -1 if there is none
@@ -903,7 +903,7 @@ def get_rows(all_locations, subj_locations):
             Array of subject's electrode locations
 
         Returns
-        ----------
+        -------
         results : list
             Indices of the subject's electrodes in the full array of
             electrodes.  Electrodes that are not in the full array are left
@@ -938,7 +938,7 @@ def known_unknown(fullarray, knownarray, subarray=None, electrode=None):
             Index of electrode in subarray to remove (in the leave one out case)
 
         Returns
-        ----------
+        -------
         known_inds : list
             List of known indices
 
@@ -966,7 +966,7 @@ def _count_overlapping(X, Y):
     Y : Numpy array or DataFrame of to-be-tested data
 
     Returns
-    ----------
+    -------
     results : ndarray
         Boolean array of length Y.shape[0], True for rows in Y that are also in X
     """
@@ -1073,7 +1073,7 @@ def average_corrmats(corrmats, method='fisher', weights=None, shrinkage=0.0, nor
         norm of the mean log-map is still above 1e-6 at the end
 
     Returns
-    ----------
+    -------
     average : ndarray
         The locations x locations average matrix
     """

@@ -26,8 +26,9 @@ R = se.create_cov(cov='toeplitz', n_elecs=len(locs))
 model_bos = [se.simulate_model_bos(n_samples=1000, sample_rate=1000, cov=R,
                                    locs=locs, sample_locs=10) for x in range(3)]
 
-# create model from subsampled gray locations
+# create model at all 100 locations
 model = se.Model(model_bos, locs=locs)
 
 # plot the model
-model.plot_data()
+model.info()
+model.plot_data(xticklabels=False, yticklabels=False)

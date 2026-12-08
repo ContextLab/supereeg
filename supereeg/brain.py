@@ -31,7 +31,7 @@ def _normalize_sample_rate(sample_rate, n_sessions):
         Number of sessions
 
     Returns
-    ----------
+    -------
     sample_rate : list or None
         One Python number per session, or None if no rate was given
     """
@@ -75,7 +75,7 @@ def _per_sample_series(values, n_samples, name):
         Name used in error messages
 
     Returns
-    ----------
+    -------
     series : pandas.Series
         Series of length ``n_samples`` with a RangeIndex
     """
@@ -237,7 +237,7 @@ class Brain:
 
 
     Returns
-    ----------
+    -------
 
     bo : supereeg.Brain
         Instance of Brain data object.
@@ -435,7 +435,7 @@ class Brain:
             Positions of the electrodes to keep (None: all)
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain
             The new Brain object
         """
@@ -500,7 +500,7 @@ class Brain:
         electrode with undefined kurtosis passes.
 
         Returns
-        ----------
+        -------
         filter_inds : numpy.ndarray
             Boolean array with one entry per electrode (also stored as ``self.filter_inds``)
         """
@@ -537,8 +537,8 @@ class Brain:
         """
         Print info about the brain object
 
-        Prints the number of electrodes, recording time, number of recording
-        sessions, events, date created, and any optional meta data.
+        Prints the number of electrodes, recording time, sample rate, number
+        of recording sessions, events, date created, and any optional meta data.
         """
         self.update_info()
         print('Number of electrodes: ' + str(self.n_elecs))
@@ -565,7 +565,7 @@ class Brain:
             returned.  If False, a filtered copy is returned.
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain or None
             The filtered copy (with ``filter=None``) if ``inplace`` is False
         """
@@ -585,7 +585,7 @@ class Brain:
         Gets data from brain object
 
         Returns
-        ----------
+        -------
         data : pandas.DataFrame
             Samples by electrodes data of the electrodes that pass the filter
         """
@@ -597,7 +597,7 @@ class Brain:
         Gets zscored data from brain object
 
         Returns
-        ----------
+        -------
         data : numpy.ndarray
             Data of the electrodes that pass the filter, z-scored within each session
         """
@@ -609,7 +609,7 @@ class Brain:
         Gets locations from brain object
 
         Returns
-        ----------
+        -------
         locs : pandas.DataFrame
             Locations (x, y, z) of the electrodes that pass the filter
         """
@@ -637,7 +637,7 @@ class Brain:
             If True, indexes in place and returns None.
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain or None
             The indexed Brain object if ``inplace`` is False
 
@@ -668,7 +668,7 @@ class Brain:
             Desired sample rate (Hz).  If None, nothing is changed.
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain
             The object itself, which is resampled in place
 
@@ -733,7 +733,7 @@ class Brain:
             (default: False)
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain or None
             Brain object at the new locations, with ``filter=None``.  Moved or
             kept electrodes keep their label ('observed' for averaged
@@ -845,7 +845,7 @@ class Brain:
             If True, the object itself is changed and None is returned (default: False)
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain or None
             Brain object at the template's locations (see :meth:`set_locs`)
         """
@@ -893,7 +893,7 @@ class Brain:
             If True (default), display the figure
 
         Returns
-        ----------
+        -------
         fig : matplotlib.figure.Figure or nilearn display
             The figure (a nilearn glass brain display for single-sample objects)
         """
@@ -999,7 +999,7 @@ class Brain:
             If True (default), display the figure
 
         Returns
-        ----------
+        -------
         display : nilearn display
             The glass brain display (a hypertools figure for more than 10000 locations)
         """
@@ -1027,7 +1027,7 @@ class Brain:
         Find the image that defines the voxel grid for :meth:`to_nii`
 
         Returns
-        ----------
+        -------
         img : Nifti1Image or None
             The template (None: use the geometry of the image the object was made from)
 
@@ -1120,7 +1120,7 @@ class Brain:
             If given, the data are resampled to this rate (Hz) first
 
         Returns
-        ----------
+        -------
 
         nifti : supereeg.Nifti
             A supereeg nifti object
@@ -1156,7 +1156,7 @@ class Brain:
             If given, the data are resampled to this rate (Hz) first
 
         Returns
-        ----------
+        -------
 
         nifti : supereeg.Nifti2
             A supereeg NIfTI-2 object
@@ -1215,7 +1215,7 @@ class Brain:
             Fields of a saved Brain object (unknown fields are ignored)
 
         Returns
-        ----------
+        -------
         bo : supereeg.Brain
             The Brain object
         """
@@ -1236,7 +1236,7 @@ def _match_rows(reference, rows):
         m x 3 array of locations that all occur in ``reference``
 
     Returns
-    ----------
+    -------
     positions : numpy.ndarray
         For each row of ``rows``, the index of the equal row of ``reference``
     """

@@ -47,7 +47,7 @@ def _fspath(fname):
         A file path
 
     Returns
-    ----------
+    -------
     path : str
         The same path as a string
     """
@@ -72,7 +72,7 @@ def _with_extension(fname, ext):
         Extension including the leading dot, for example ``'.bo'``
 
     Returns
-    ----------
+    -------
     path : str
         The path with the extension
     """
@@ -92,7 +92,7 @@ def _compression_kwargs(compression):
         ``'blosc'``, ``'gzip'`` (or its alias ``'zlib'``), ``'lzf'`` or None
 
     Returns
-    ----------
+    -------
     kwargs : dict
         Keyword arguments for ``h5py.Group.create_dataset``
     """
@@ -166,12 +166,12 @@ def load_dict_from_hdf5(fname, group=None):
         (default) the whole dictionary is loaded.
 
     Returns
-    ----------
+    -------
     data : dict or object
         The dictionary, or the value of the requested field
 
     Raises
-    ----------
+    ------
     KeyError
         If ``group`` is not a field of the file
     """
@@ -197,7 +197,7 @@ def list_fields(fname):
         Path of the file to read
 
     Returns
-    ----------
+    -------
     fields : list of str
         Sorted field names
     """
@@ -223,7 +223,7 @@ def load_slice_from_hdf5(fname, group, slices):
         booleans.  Integer indices keep their axis (with length one).
 
     Returns
-    ----------
+    -------
     data : numpy.ndarray
         The selected part of the array, with the same number of dimensions as
         the stored array
@@ -279,7 +279,7 @@ def _index_array(ind, n):
         Length of the indexed axis
 
     Returns
-    ----------
+    -------
     positions : numpy.ndarray
         1D integer array of positions along the axis
     """
@@ -317,7 +317,7 @@ def _plan_selection(idx, allow_fancy=True):
         If False a bounding slice is read instead of an index list
 
     Returns
-    ----------
+    -------
     selection : slice or numpy.ndarray
         Selection to hand to h5py
 
@@ -356,12 +356,12 @@ def _encode_json(obj):
         Value to encode
 
     Returns
-    ----------
+    -------
     encoded : object
         A structure of dict, list, str, int, float, bool and None
 
     Raises
-    ----------
+    ------
     _NotJSON
         If the value contains something other than scalars and containers
     """
@@ -402,7 +402,7 @@ def _decode_json(obj):
         Structure produced by ``json.loads`` on an encoded value
 
     Returns
-    ----------
+    -------
     value : object
         The original value
     """
@@ -652,7 +652,7 @@ def _load_attr(value):
         The attribute as returned by h5py
 
     Returns
-    ----------
+    -------
     value : object
         str for text, Python scalars for numpy scalars, arrays otherwise
     """
@@ -688,7 +688,7 @@ def _load_root(f):
         An open file
 
     Returns
-    ----------
+    -------
     data : dict
         The stored dictionary, including legacy root attributes
     """
@@ -733,7 +733,7 @@ def _load_dataset(item):
         The dataset
 
     Returns
-    ----------
+    -------
     value : object
         The stored value
     """
@@ -809,7 +809,7 @@ def _load_group(item):
         The group
 
     Returns
-    ----------
+    -------
     value : object
         The stored value (dict, list, tuple, DataFrame, Series, complex array or None)
     """
@@ -926,7 +926,7 @@ def _load_item(item):
         The node
 
     Returns
-    ----------
+    -------
     value : object
         The stored value
     """
