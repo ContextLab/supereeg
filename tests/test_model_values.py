@@ -1253,6 +1253,21 @@ def test_near_neighbor_moves_electrodes_to_model_locations():
         _near_neighbor(make_brain(2, LOCS[:2] + 500.), mo, match_threshold=5)
 
 
+def test_max_voxel_dim():
+    from supereeg._model_helpers import _max_voxel_dim
+    from supereeg._data_helpers import _vox_size
+    grid = np.array([[x, y, z] for x in (0., 4., 8.) for y in (0., 6.) for z in (1., 3., 5.)])
+    assert _max_voxel_dim(grid) == 6
+    assert _max_voxel_dim(LOCS) == 20
+    assert _max_voxel_dim(np.array([[1., 2., 3.]])) == 3          # a single location: the default
+    assert _max_voxel_dim(np.array([[1., 2., 3.]]), default=7) == 7
+    # same answer as the voxel size helper used for Nifti conversion
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='No sample rate given')
+        assert _max_voxel_dim(grid) == np.max(_vox_size(pd.DataFrame(grid)))
+        assert _max_voxel_dim(LOCS) == np.max(_vox_size(pd.DataFrame(LOCS)))
+
+
 def test_near_neighbor_matches_one_to_one():
     mo = Model(make_brain(0, LOCS[:3]))
     # both electrodes are closest to LOCS[0]; the closer one gets it, the other the next best

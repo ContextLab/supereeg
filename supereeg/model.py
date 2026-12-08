@@ -223,7 +223,8 @@ class Model:
 
         be = self._get_backend()
         if members:
-            state = _sum_states([_relocate(m, target, self.rbf_width, be) for m in members])
+            # one member at a time, so that only two full-size states are alive at once
+            state = _sum_states(_relocate(m, target, self.rbf_width, be) for m in members)
         else:
             state = _empty_state(target)
 
@@ -958,16 +959,22 @@ def _combine_states(members, method):
 
 
 def _sum_states(states):
-    """Sum states that are at identical locations."""
-    first = states[0]
-    pos, neg, den, mask, n_subs = first.pos, first.neg, first.den, first.mask, first.n_subs
-    for s in states[1:]:
-        pos = np.logaddexp(pos, s.pos)
-        neg = np.logaddexp(neg, s.neg)
-        den = np.logaddexp(den, s.den)
-        mask = _and_masks(mask, s.mask)
-        n_subs = n_subs + s.n_subs
-    return _State(pos, neg, den, first.locs, n_subs, mask)
+    """
+    Sum states that are at identical locations.  ``states`` is an iterable of
+    states that nothing else refers to (as _relocate returns them): the first
+    one is added to in place.
+    """
+    total = None
+    for s in states:
+        if total is None:
+            total = s
+            continue
+        np.logaddexp(total.pos, s.pos, out=total.pos)
+        np.logaddexp(total.neg, s.neg, out=total.neg)
+        np.logaddexp(total.den, s.den, out=total.den)
+        total.mask = _and_masks(total.mask, s.mask)
+        total.n_subs = total.n_subs + s.n_subs
+    return total
 
 
 def _relocate(state, target, width, backend):
@@ -999,16 +1006,16 @@ def _relocate(state, target, width, backend):
         weights = _log_rbf(target, state.locs, width=width)
         blurred = _blur_corrmat(state.pos, state.neg, state.den, weights[rows], weights,
                                 backend=backend, mask=state.mask, skip=rows)
-        upper = np.triu_indices(len(rows), 1)
         for name, B in zip(('pos', 'neg', 'den'), blurred):
-            # both (x, y) and (y, x) were computed for pairs of new locations: keep one
-            sub = B[:, rows]
-            sub[(upper[1], upper[0])] = sub[upper]
-            B[:, rows] = sub
-            B[np.arange(len(rows)), rows] = -np.inf
             M = getattr(out, name)
             M[rows, :] = B
             M[:, rows] = B.T
+            # both (x, y) and (y, x) were computed for pairs of new locations: keep the
+            # one above the diagonal so that the result is exactly symmetric
+            sub = np.triu(B[:, rows], 1)
+            sub += sub.T
+            np.fill_diagonal(sub, -np.inf)
+            M[np.ix_(rows, rows)] = sub
     return out
 
 

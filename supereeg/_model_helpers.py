@@ -251,6 +251,25 @@ def _prepare_sources(pos, neg, den, mask=None):
     return pos, neg, den
 
 
+def _balance_sources(ld, iterations=8):
+    """
+    Per-source offsets c that even out a log-space matrix: ld[i, j] - c[i] - c[j]
+    has row maxima near 0.  A model that was blurred before has denominators
+    spanning hundreds of log units, mostly as a sum of a row and a column term;
+    taking those terms out keeps the linear-space matrix products of
+    _blur_corrmat within floating point range.
+    """
+    c = np.zeros(ld.shape[0])
+    for _ in range(iterations):
+        with np.errstate(invalid='ignore'):
+            r = np.max(ld - c[:, None] - c[None, :], axis=1)
+        r[~np.isfinite(r)] = 0
+        if np.max(np.abs(r)) < 1:
+            break
+        c += 0.5 * r
+    return c
+
+
 def _blur_rows_exact(mats, w_row, w_cols, block=2 ** 21):
     """
     One row of the blur, entirely in log space.
@@ -288,9 +307,10 @@ def _blur_corrmat(pos, neg, den, weights_new, weights_all, backend=None, mask=No
     where w are the radial basis function weights.  Blurring N and D
     separately keeps the number of subjects behind each source entry.  The
     sums are computed as matrix products of weights normalized by their row
-    maxima; any entry whose normalized denominator falls below the backend's
-    precision threshold (targets far from every source) is recomputed in log
-    space, so no entry underflows to 0/0.
+    maxima (after taking per-source scale factors out of N and D); any entry
+    whose normalized denominator falls below the backend's precision
+    threshold (targets far from every source) is recomputed in log space, so
+    no entry underflows to 0/0.
 
     Parameters
     ----------
@@ -336,16 +356,24 @@ def _blur_corrmat(pos, neg, den, weights_new, weights_all, backend=None, mask=No
         empty = np.full((k, n), -np.inf)
         return empty, empty.copy(), empty.copy()
 
-    scale = np.max(ld[np.isfinite(ld)])
-    a_new = np.max(weights_new, axis=1, keepdims=True)
-    a_all = np.max(weights_all, axis=1, keepdims=True)
-    with np.errstate(under='ignore', over='ignore'):
-        A_new = np.exp(weights_new - a_new)
-        A_all = np.exp(weights_all - a_all)
-        mats = [np.exp(M - scale) for M in (lp, ln, ld)]
+    # exp(M[i, j]) = exp(c[i]) * exp(M[i, j] - c[i] - c[j]) * exp(c[j]): the offsets c
+    # move into the weights, and each row of weights is normalized by its maximum
+    finite = ld[np.isfinite(ld)]
+    if finite.max() - finite.min() > backend.balance_range:
+        c = _balance_sources(ld)
+    else:
+        c = np.full(ld.shape[0], finite.max() / 2)
+    scaled_new = weights_new + c[None, :]
+    scaled_all = weights_all + c[None, :]
+    a_new = np.max(scaled_new, axis=1, keepdims=True)
+    a_all = np.max(scaled_all, axis=1, keepdims=True)
+    with np.errstate(under='ignore', over='ignore', invalid='ignore'):
+        A_new = np.exp(scaled_new - a_new)
+        A_all = np.exp(scaled_all - a_all)
+        mats = [np.exp(M - c[:, None] - c[None, :]) for M in (lp, ln, ld)]
     P, Q, E = backend.sandwich(A_new, mats, A_all)
 
-    shift = a_new + a_all.T + scale
+    shift = a_new + a_all.T
     with np.errstate(divide='ignore', invalid='ignore'):
         out = [np.log(np.where(X > 0, X, 0.0)) + shift for X in (P, Q, E)]
 
@@ -642,6 +670,19 @@ def model_compile(data):
     return m
 
 
+def _max_voxel_dim(locs, default=3.0):
+    """
+    Largest voxel dimension of a grid of locations: along each axis the voxel
+    size is the smallest gap between distinct coordinates (``default`` when
+    there is only one coordinate), and the largest of the three is returned.
+    """
+    sizes = []
+    for column in np.asarray(locs, dtype=np.float64).T:
+        gaps = np.diff(np.unique(column))
+        sizes.append(gaps.min() if gaps.size else default)
+    return float(max(sizes)) if sizes else float(default)
+
+
 def _near_neighbor(bo, mo, match_threshold='auto'):
     """
     Finds the nearest model location for each of a subject's electrode
@@ -708,10 +749,7 @@ def _near_neighbor(bo, mo, match_threshold='auto'):
     if match_threshold is None:
         keep = np.isfinite(dist)
     elif isinstance(match_threshold, str):
-        from ._data_helpers import _vox_size  # deferred: _data_helpers imports this module
-        with warnings.catch_warnings():
-            warnings.filterwarnings('ignore', message='No sample rate given')
-            keep = dist <= np.max(_vox_size(mo.get_locs()))
+        keep = dist <= _max_voxel_dim(mo_locs)
     else:
         keep = dist <= match_threshold
     if not np.any(keep):

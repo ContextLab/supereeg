@@ -35,6 +35,9 @@ class NumpyBackend:
     # smallest blurred (normalized) denominator that the linear-space matrix
     # products can be trusted for; smaller values are recomputed in log space
     tiny = 1e-200
+    # spread (in log units) of the source denominators above which the blur
+    # rescales the sources before multiplying
+    balance_range = 300.0
 
     def sandwich(self, A, mats, B):
         """Return ``[A @ M @ B.T for M in mats]`` as float64 numpy arrays."""
@@ -60,10 +63,12 @@ class TorchBackend:
             self.dtype = np.dtype(np.float32)
             self._tdtype = torch.float32
             self.tiny = 1e-20
+            self.balance_range = 30.0
         else:
             self.dtype = np.dtype(np.float64)
             self._tdtype = torch.float64
             self.tiny = 1e-200
+            self.balance_range = 300.0
 
     def _tensor(self, X):
         X = np.ascontiguousarray(X, dtype=self.dtype)

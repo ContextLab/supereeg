@@ -125,7 +125,8 @@ def test_torch_float64_device_matches_numpy_closely():
 
 
 def test_unavailable_device_is_an_error_or_a_warning():
-    import torch
+    from supereeg._lazy import ensure_torch
+    torch = ensure_torch()
     missing = [d for d, ok in (('cuda', torch.cuda.is_available()), ('mps', torch.backends.mps.is_available()))
                if not ok]
     locs, bos = _brains(20, 8, 1)
