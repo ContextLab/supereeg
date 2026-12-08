@@ -29,7 +29,7 @@ print(bo_nii_first.shape)
 
 # resample to a new voxel size (in mm)
 bo_nii_10mm = bo_nii_slice.resample(vox_size=10)
-print(bo_nii_10mm.header.get_zooms()[:3], bo_nii_10mm.shape)
+print([float(z) for z in bo_nii_10mm.header.get_zooms()[:3]], bo_nii_10mm.shape)
 
 # resample in time: the example data were recorded at 256 Hz
 bo_nii_64hz = bo_nii.get_slice(range(256)).resample(sample_rate=64, original_sample_rate=256)
