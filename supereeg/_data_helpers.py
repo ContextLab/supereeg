@@ -1092,6 +1092,8 @@ def _brain_to_volume(bo, nii_template, antialiasing=False, use_brain_geometry=Tr
 
     if R.shape[0] > 0:
         locs = apply_affine(np.linalg.inv(S), R)
+        # locations at voxel centers are exactly on the grid, whatever the rounding of the affine
+        locs = np.where(np.abs(locs - np.rint(locs)) < 1e-6, np.rint(locs), locs)
         round_locs = np.rint(locs).astype(np.int64)
         outside = np.any((round_locs < 0) | (round_locs >= np.array(shape)), axis=1)
         if np.any(outside):

@@ -140,7 +140,7 @@ def save_dict_to_hdf5(fname, data, compression='gzip'):
 
     tmp = '{}.{}.{}.tmp'.format(fname, os.getpid(), uuid.uuid4().hex[:8])
     try:
-        with h5py.File(tmp, 'w') as f:
+        with h5py.File(tmp, 'w', track_order=True) as f:  # dictionaries keep their order
             f.attrs['supereeg_format'] = FORMAT_VERSION
             _save_dict_items(f, data, ckw)
         os.replace(tmp, fname)
@@ -524,7 +524,8 @@ def _save_array(grp, name, arr, ckw):
             dset = grp.create_dataset(name, data=arr)
             dset.attrs['_type'] = 'ndarray'
         else:
-            dset = grp.create_dataset(name, data=arr.astype(object), dtype=h5py.string_dtype(), **ckw)
+            # no compression: filters see only the references to variable-length strings
+            dset = grp.create_dataset(name, data=arr.astype(object), dtype=h5py.string_dtype())
             dset.attrs['_type'] = 'str_array'
             dset.attrs['_dtype'] = arr.dtype.str
     elif kind in 'mM':
@@ -561,7 +562,7 @@ def _save_item(grp, name, item, ckw):
         Compression keyword arguments for array datasets
     """
     if isinstance(item, dict):
-        sub = grp.create_group(name)
+        sub = grp.create_group(name, track_order=True)
         sub.attrs['_type'] = 'dict'
         _save_dict_items(sub, item, ckw)
     elif isinstance(item, pd.DataFrame):
