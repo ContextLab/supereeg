@@ -421,14 +421,9 @@ def _decode_json(obj):
         if '__tuple__' in obj:
             return tuple(_decode_json(x) for x in obj['__tuple__'])
         if '__dict__' in obj:
-            return {_hashable(_decode_json(k)): _decode_json(v) for k, v in obj['__dict__']}
+            return {_decode_json(k): _decode_json(v) for k, v in obj['__dict__']}
         return {k: _decode_json(v) for k, v in obj.items()}
     return obj
-
-
-def _hashable(key):
-    """Return ``key`` unchanged (decoded dictionary keys are scalars or tuples)."""
-    return key
 
 
 def _write_string(grp, name, text, type_name):
@@ -598,6 +593,9 @@ def _save_item(grp, name, item, ckw):
     elif item is None:
         sub = grp.create_group(name)
         sub.attrs['_type'] = 'none'
+    elif isinstance(item, np.generic) and item.dtype.kind in 'biufc':
+        # before the Python scalars: np.float64 and np.complex128 subclass float and complex
+        grp.create_dataset(name, data=item).attrs['_type'] = 'numpy_scalar'
     elif isinstance(item, str):
         _write_string(grp, name, str(item), 'string')
     elif isinstance(item, bool):
@@ -614,10 +612,6 @@ def _save_item(grp, name, item, ckw):
     elif isinstance(item, bytes):
         grp.create_dataset(name, data=np.void(item) if item else np.void(b'\x00')).attrs['_type'] = \
             'bytes' if item else 'empty_bytes'
-    elif isinstance(item, np.generic):
-        if item.dtype.kind not in 'biufc':
-            raise TypeError("Cannot save numpy scalar '{}' of type {}".format(name, item.dtype))
-        grp.create_dataset(name, data=item).attrs['_type'] = 'numpy_scalar'
     elif isinstance(item, (list, tuple)):
         try:
             text = json.dumps(_encode_json(item))
@@ -706,7 +700,7 @@ def _load_dict_items(grp):
     """Load the children of a group as a dictionary."""
     if _KEYS_NODE in grp:
         keys = _decode_json(json.loads(grp[_KEYS_NODE].asstr()[()]))
-        return {_hashable(k): _load_item(grp[_ITEM_NODE.format(i)]) for i, k in enumerate(keys)}
+        return {k: _load_item(grp[_ITEM_NODE.format(i)]) for i, k in enumerate(keys)}
     return {key: _load_item(grp[key]) for key in grp.keys()}
 
 
