@@ -824,7 +824,7 @@ class Model:
             ``node_color``, ``threshold``)
 
         Returns
-        ----------
+        -------
         image
             The rendered image
         """

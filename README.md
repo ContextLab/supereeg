@@ -35,7 +35,7 @@ Some features use packages that are not installed with the toolbox.  They are in
 
 - `pip install "supereeg[gpu]"`: [PyTorch](https://pytorch.org/), for GPU acceleration
 - `pip install "supereeg[hypertools]"`: [hypertools](https://github.com/ContextLab/hypertools), for plotting more than 10,000 locations
-- `pip install "supereeg[brain3d]"`: [htfa](https://github.com/ContextLab/htfa) with its `brain3d` extra
+- `pip install "supereeg[brain3d]"`: [htfa](https://github.com/ContextLab/htfa) with its `brain3d` extra, for 3D renderings of locations and correlations (`plot_network`)
 
 To switch off the automatic installation, call `se.set_autoinstall(False)` or set the environment variable `SUPEREEG_AUTO_INSTALL` to `0`.  A missing package then raises an `ImportError` that names the `pip` command to run.
 

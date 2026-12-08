@@ -29,7 +29,7 @@ def plot_network(locs, connectivity=None, out=None, **kwargs):
         ``node_color``, ``threshold``, ``mesh``, ``sizes``)
 
     Returns
-    ----------
+    -------
     image
         Whatever ``htfa.brainnet.plot_network`` returns: the rendered image
     """

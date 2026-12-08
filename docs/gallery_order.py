@@ -43,6 +43,7 @@ EXAMPLE_ORDER = [
     # advanced
     'plot_optional_dependencies.py',
     'gpu_backend.py',
+    'network_3d.py',
 ]
 
 

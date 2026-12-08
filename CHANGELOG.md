@@ -54,6 +54,8 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   choosing the format from the file extension and converting if needed.
 - `Brain(..., events=)`: an event label for each sample, kept through
   indexing, resampling, saving and loading.
+- `Brain.plot_network` and `Model.plot_network`: 3D renderings of locations,
+  and of correlations among them, on a brain surface (through htfa).
 - `Brain.set_locs` and `Brain.remap`: move a Brain object's data to new
   locations, by RBF-weighted blurring or by nearest neighbor.
 - `Nifti.resample` (space and time), `Nifti.set_locs`, `Nifti.make_sliced_gif`,
@@ -79,7 +81,9 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
 - `Model.predict(..., recon_locs=, zscore_output=True, return_std=False)`:
   reconstruct at chosen locations, return the conditional mean without
   z-scoring it, and return posterior standard deviations.  `predict` also
-  accepts Nifti and Model objects.
+  accepts Nifti and Model objects.  The standard deviations lie between 0
+  and 1 (in units of the z-scored data); when the blurred model is not a
+  valid correlation matrix they are computed from the nearest valid one.
 - `Model.copy`, and `loc in model` / `loc in brain` / `loc in location`.
 - Optional dependencies (extras `gpu`, `hypertools`, `brain3d`) are installed
   the first time a feature needs them; `supereeg.set_autoinstall(False)` or
