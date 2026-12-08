@@ -1,6 +1,6 @@
 """Import optional dependencies, installing them on first use.
 
-The work is done by `snoozy <https://github.com/ContextLab/snoozy-snake>`_;
+The work is done by `snoozy <https://github.com/ContextLab/snoozy>`_;
 this module binds it to supereeg's own extras (see ``pyproject.toml``).
 
 Installation can be switched off with ``supereeg.set_autoinstall(False)``, or
