@@ -132,7 +132,7 @@ def test_int_r2z():
     test_val = 0.5 * (np.log(1 + r) - np.log(1 - r))
     test_fun = _r2z(r)
     assert isinstance(test_fun, (float, int))
-    assert test_val == test_fun
+    assert np.isclose(test_val, test_fun, rtol=1e-14, atol=0)
 
 def test_array_r2z():
     r = np.array([.1, .2, .3])
@@ -179,7 +179,7 @@ def test_normalize_Y():
 def test_model_compile(tmpdir):
     p = tmpdir.mkdir("sub")
     for m in range(len(data)):
-        model = se.Model(data=data[m], locs=locs)
+        model = se.Model(data=data[m], locs=locs, rbf_width=100)
         model.save(fname=os.path.join(p.strpath, str(m)))
     model_data = glob.glob(os.path.join(p.strpath, '*.mo'))
     mo = se.Model(model_data)

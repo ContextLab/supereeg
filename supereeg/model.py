@@ -1,23 +1,29 @@
-from __future__ import division
-from __future__ import print_function
-import time
 import copy
+import time
 import warnings
-import six
-import pandas as pd
+
+import nibabel as nib
 import numpy as np
-import seaborn as sns
-import matplotlib.pyplot as plt
-from .helpers import _get_corrmat, _r2z, _z2r, _log_rbf, _blur_corrmat, _plot_borderless,\
-    _near_neighbor, _timeseries_recon, _count_overlapping, _plot_locs_connectome, \
-    _plot_locs_hyp, _gray, _nifti_to_brain, _zero_pad_corrmat,\
-    _unique, _union, _empty, _to_log_complex, _to_exp_real
+import pandas as pd
+
+from ._backend import get_backend, validate_backend
+from ._model_helpers import _r2z, _log_rbf, _blur_corrmat, _near_neighbor, _unique, \
+    _to_log_complex, _split_log, _join_log, _log_sub, _match_locs, _brain_corrmat, _gp_weights, \
+    _preprocess_data, _recon_columns, _zscore_by_session, average_corrmats
+from .predictor import Predictor, _locs_frame
 from .brain import Brain
 from .nifti import Nifti
 from .io import save_dict_to_hdf5
 
+_COMBINE = ('fisher', 'logeuclid', 'riemann')
+_DEFAULT_RBF_WIDTH = 20
 
-class Model(object):
+
+class UnstableModelError(AssertionError):
+    """Raised when a model that came out of a subtraction is combined with more data."""
+
+
+class Model:
     """
     Model data object for the supereeg package
 
@@ -31,49 +37,99 @@ class Model(object):
 
     Parameters
     ----------
-    data : supereeg.Brain or list supereeg.Brain, supereeg.Nifti or list supereeg.Nifti, or Numpy.ndarray
-        A supereeg.Brain object or supereeg.Nifti object,  list of objects, or a Numpy.ndarray of your model.
+    data : supereeg.Brain, supereeg.Nifti, supereeg.Model, numpy.ndarray, str, or a list of these
+        What to build the model from.  A Brain or Nifti object contributes its
+        correlation matrix (averaged over sessions) as one subject; a Model
+        contributes everything it holds; a numpy.ndarray is taken as a
+        correlation matrix at ``locs`` standing for ``n_subs`` subjects; a
+        string is loaded with ``supereeg.load``.  The members of a list are
+        blurred to common locations and summed.
     locs : pandas.DataFrame or np.ndarray
-        MNI coordinate (x,y,z) by number of electrode df containing electrode locations
-    template : filepath
-        Path to a template nifti file used to set model locations
+        MNI coordinates (x, y, z), one row per location, of the model.  If the
+        data are at other locations they are blurred to these.  By default
+        the model has the union of the locations of the data.
+    template : supereeg.Nifti or filepath
+        A Nifti object (or a path to one) whose voxels set the model
+        locations; takes precedence over ``locs``
     gpu : boolean
-        Build model using PyCUDA with GPU
-    numerator : Numpy.ndarray
-        (Optional) A locations x locations matrix comprising the sum of the log z-transformed
-        correlation matrices over subjects.  If used, must also pass denominator,
-        locs and n_subs. Otherwise, numerator will be computed from the brain
-        object data.
-    denominator : Numpy.ndarray
-        (Optional) A locations x locations matrix comprising the sum of the log (weighted) number of
-        subjects contributing to each matrix cell. If used, must also pass numerator,
-        locs and n_subs. Otherwise, denominator will be computed from the brain
-        object data.
+        If True use the best available GPU through torch ('cuda', then 'mps')
+        for the heavy linear algebra, falling back to numpy with a warning
+        when there is none (default: False).
+    numerator : numpy.ndarray
+        (Optional) A locations x locations matrix comprising the sum of the
+        Fisher z-transformed correlation matrices over subjects, in log space:
+        the real part holds the log of the positive part of the sum and the
+        imaginary part the log of the negative part.  If used, must also pass
+        denominator and locs.
+    denominator : numpy.ndarray
+        (Optional) A locations x locations matrix comprising the log of the
+        (weighted) number of subjects contributing to each matrix cell. If
+        used, must also pass numerator and locs.
     n_subs : int
-        The number of subjects used to create the model.  Required if you pass
-        numerator/denominator.  Otherwise computed automatically from the data.
+        The number of subjects behind a correlation matrix (``data`` as a
+        numpy.ndarray) or behind numerator/denominator (default: 1).  It is
+        ignored for other kinds of data, whose subjects are counted
+        automatically: each Brain or Nifti object counts 1, a Model counts its
+        own n_subs, and a list counts the sum over its members.  A correlation
+        matrix enters the model with weight n_subs.
+    meta : dict
+        Dict containing whatever you want.  A 'stable' field is added
+        ({'stable': True}); it is False for models that come out of a
+        subtraction.
+    date_created : str
+        Time created (default: now)
     rbf_width : positive scalar
         The width of the radial basis function (RBF) used as a spatial prior for
-        smoothing estimates at nearby locations.  (Default: 20)
-    meta : dict
-        Dict containing whatever you want:
-        Initialized with a stability field {'stable':True}. This is changed
-        to {'stable':False} after subtraction performed.
-    date created : str
-        Time created
-    save : None
+        smoothing estimates at nearby locations: the weight between two
+        locations d mm apart is exp(-d**2 / rbf_width), so the weight falls to
+        1/e at d = sqrt(rbf_width) mm.  (Default: the width of the Model
+        passed as data if there is one, else 20)
+    save : str
         Optional filename to save created model
+    mask : numpy.ndarray of bool
+        (Optional) A locations x locations symmetric boolean matrix.  Where it
+        is False the model's correlation is always 0, whatever data are added
+        later, and that pair of locations contributes nothing when the model
+        is blurred to new locations.  Rows follow ``locs`` if it is given and
+        the model's (sorted) locations otherwise.  (Default: no mask)
+    combine : {'fisher', 'logeuclid', 'riemann'}
+        How the members of ``data`` are averaged.  'fisher' (default): the
+        Fisher z-transformed correlations are averaged entry by entry, with
+        blurring to common locations.  'logeuclid' and 'riemann': the members'
+        correlation matrices are averaged as symmetric positive definite
+        matrices (see :func:`supereeg.model.average_corrmats`), each weighted
+        by its number of subjects; all members must then have identical
+        locations.  The average is stored as an ordinary model.
+    backend : {'auto', 'numpy', 'torch', 'cuda', 'mps'}
+        Where the heavy linear algebra runs.  'auto' (default) follows
+        ``gpu``; 'numpy' uses the CPU; 'torch' uses torch on the best
+        available device; 'cuda' and 'mps' require that device.  torch is
+        optional and is installed on first use.  The 'mps' device computes in
+        float32: blurred entries match the numpy backend to about 1e-4
+        (Fisher z) and reconstructions to about 1e-3 standard deviations.
 
     Attributes
     ----------
-    numerator : Numpy.ndarray
-        A locations x locations matrix comprising the sum of the log z-transformed
-        correlation matrices over subjects
-    denominator : Numpy.ndarray
-        A locations x locations matrix comprising the log sum of the (weighted) number of
-        subjects contributing to each matrix cell
+    numerator : numpy.ndarray
+        A locations x locations complex matrix comprising the sum of the
+        Fisher z-transformed correlation matrices over subjects, in log space
+        (real part: log of the positive part; imaginary part: log of the
+        negative part)
+    denominator : numpy.ndarray
+        A locations x locations matrix comprising the log of the (weighted)
+        number of subjects contributing to each matrix cell
+    locs : pandas.DataFrame
+        The model's locations, sorted and unique
+    n_locs : int
+        Number of locations
     n_subs : int
-        Number of subject used to create the model
+        Number of subjects used to create the model
+    mask : numpy.ndarray of bool or None
+        The model's mask (see set_mask)
+    rbf_width : float
+        Width of the radial basis function
+    meta : dict
+        Meta data
 
     Returns
     ----------
@@ -82,299 +138,442 @@ class Model(object):
     """
     def __init__(self, data=None, locs=None, template=None, gpu=False,
                  numerator=None, denominator=None,
-                 n_subs=None, meta=None, date_created=None, rbf_width=20, save=None):
+                 n_subs=None, meta=None, date_created=None, rbf_width=None, save=None,
+                 mask=None, combine='fisher', backend='auto'):
         from .load import load
 
-        self.locs = None
-        self.numerator = None
-        self.denominator = None
-        self.gpu = gpu
-        self.n_subs = 0
-        self.meta = meta
-        if self.meta is None:
-            self.meta= {'stable': True}
-        self.date_created = date_created
-        #self.rbf_width = float(rbf_width)
-        self.rbf_width = rbf_width
+        self.gpu = bool(gpu)
+        self.backend = validate_backend(backend)
+        if isinstance(data, Model) and not self.gpu and self.backend == 'auto':
+            # a copy of a model keeps computing where the original did
+            self.gpu, self.backend = data.gpu, data.backend
+        if self.gpu or self.backend not in ('auto', 'numpy'):
+            self._get_backend()  # fail, or warn about a fallback, now rather than later
+        if rbf_width is not None:
+            rbf_width = _check_width(rbf_width)
+        if combine not in _COMBINE:
+            raise ValueError("combine must be one of %s, got %r" % (', '.join(repr(c) for c in _COMBINE), combine))
+        count = 1 if n_subs is None else n_subs
 
-        if n_subs is None:
-            n_subs = 1
+        locs_arr = None if locs is None else _locs_frame(locs).values
 
-        #expanded_to_locs = False
-        if not (data is None):
-            if type(data) == list:
-                if len(data) == 0:
-                    data = None
-                else:
-                    if not (locs is None):
-                        if type(locs) == pd.DataFrame:
-                            locs = locs.values
-                        assert type(locs) == np.ndarray, 'Locations must be either a DataFrame or a numpy array'
-                        assert locs.shape[1] == 3, 'Only 3d locations are supported'
-                    all_locs = locs
-                    
-                    # locs_list = []
-                    # for i in range(len(data)):
-                    #     if type(data) in (Model, Brain, Nifti):
-                    #         locs_list.append(data[i].get_locs().values)
-                            
-                    # if all_locs is None:
-                    #     all_locs = np.vstack(locs_list)
-                    for i in range(1, len(data)):
-                        if type(data) in (Model, Brain, Nifti):
-                            if all_locs is None:
-                                all_locs = data[i].get_locs().values
-                            else:
-                                all_locs = np.vstack((all_locs, data[i].get_locs().values))
-                    locs, loc_inds = _unique(all_locs)
-                        
+        if isinstance(data, (list, tuple)):
+            items = list(data)
+        elif data is None:
+            items = []
+        else:
+            items = [data]
 
-                    self.__init__(data=data[0], locs=locs, template=template, meta=self.meta, rbf_width=self.rbf_width,
-                                  n_subs=1, gpu=self.gpu)
+        # every piece of data becomes a (numerator, denominator, locations, count) state
+        members = []
+        model_members = []
+        for item in items:
+            if isinstance(item, str):
+                item = load(item)
+            if isinstance(item, Model):
+                if len(items) > 1:
+                    _check_stable(item)
+                members.append(item._state())
+                model_members.append(item)
+            elif isinstance(item, (Brain, nib.Nifti1Image)):
+                if not isinstance(item, Brain):
+                    item = Brain(item)
+                members.append(_state_from_corrmat(_brain_corrmat(item), item.get_locs().values, 1))
+            elif isinstance(item, (np.ndarray, pd.DataFrame)):
+                if locs_arr is None:
+                    raise ValueError('must specify model locations (locs) for a correlation matrix')
+                members.append(_state_from_corrmat(np.asarray(item), locs_arr, count))
+            else:
+                raise TypeError('Unsupported data type for a Model: ' + str(type(item)))
 
-                    for i in range(1, len(data)):
-                        self.update(Model(data=data[i], locs=locs, template=template, meta=self.meta,
-                                          rbf_width=self.rbf_width, n_subs=1,
-                                          gpu=self.gpu))
+        if (numerator is None) != (denominator is None):
+            raise ValueError('numerator and denominator must be passed together')
+        if numerator is not None:
+            if locs_arr is None:
+                raise ValueError('must specify model locations (locs) with numerator and denominator')
+            members.append(_state_from_logs(numerator, denominator, locs_arr, count))
 
-            if isinstance(data, six.string_types):
-                data = load(data)
-
-            if isinstance(data, Nifti):
-                data = Brain(data)
-
-            if isinstance(data, Model):
-                self.date_created = data.date_created
-                self.denominator = data.denominator
-                self.gpu = gpu
-                self.locs = data.locs
-                self.meta = data.meta
-                self.n_subs = data.n_subs
-                self.numerator = data.numerator
-                self.rbf_width = data.rbf_width
-                #self = copy.deepcopy(data)
-                n_subs = self.n_subs
-            elif isinstance(data, Brain):
-                corrmat = _get_corrmat(data)
-                self.__init__(data=corrmat, locs=data.get_locs(), n_subs=1,
-                        gpu=self.gpu)
-            elif isinstance(data, np.ndarray):
-                assert not (locs is None), 'must specify model locations'
-                assert locs.shape[0] == data.shape[0], 'number of locations must match the size of the given correlation matrix'
-
-                self.locs = locs
-                self.numerator = _to_log_complex(_r2z(data))
-                self.denominator = np.zeros_like(self.numerator, dtype=np.float32)
-
-        if not ((numerator is None) or (denominator is None)):
-            assert numerator.shape[0] == numerator.shape[1], 'numerator must be a square matrix'
-            assert denominator.shape[0] == denominator.shape[1], 'denominator must be a square matrix'
-            assert numerator.shape[0] == denominator.shape[0], 'numerator and denominator must be the same shape'
-            assert not (locs is None), 'must specify model locations'
-            assert locs.shape[0] == numerator.shape[0], 'number of locations must match the size of the numerator ' \
-                                                        'and denominator matrices'
-
-            if (self.numerator is None) or (self.denominator is None):
-                self.numerator = numerator
-                self.denominator = denominator
-            else: #numerator and denominator may have already been inferred data; effectively the user has now passed in *two* sets of data
-                self._set_numerator(np.logaddexp(self.numerator.real, numerator.real),
-                                    np.logaddexp(self.numerator.imag, numerator.imag))
-                self.denominator = np.logaddexp(self.denominator, denominator)
-
-            self.locs = locs
-            self.n_subs += n_subs
-
-        if not (template is None): #blur correlation matrix out to template locations
-            if not (locs is None):
-                warnings.warn('Argument ''locs'' will be ignored in favor of the provided Nifti template')
-            if isinstance(template, six.string_types):
+        # where the model lives
+        if template is not None:
+            if locs is not None:
+                warnings.warn("Argument 'locs' will be ignored in favor of the provided Nifti template")
+            if isinstance(template, str):
                 template = load(template)
-            assert type(template) == Nifti, 'template must be a Nifti object or a path to a Nifti object'
-            bo = Brain(template)
-            rbf_weights = _log_rbf(bo.get_locs(), self.locs, width=self.rbf_width)
-            Z = self.get_model(z_transform=True)
-            Zp = _zero_pad_corrmat(Z, self.locs, locs)
-            self.numerator, self.denominator = _blur_corrmat(Z, Zp,
-                    rbf_weights, self.gpu)
-            self.locs = bo.get_locs()
-        elif not (locs is None): #blur correlation matrix out to locs
-            if (isinstance(data, Brain) or isinstance(data, Model)): #self.locs may now conflict with locs
-                if not ((locs.shape[0] == self.locs.shape[0]) and np.allclose(locs, self.locs)):
-                    rbf_weights = _log_rbf(locs, self.locs, width=self.rbf_width)
-                    Z = self.get_model(z_transform=True)
-                    Zp = _zero_pad_corrmat(Z, self.locs, locs)
-                    self.numerator, self.denominator = _blur_corrmat(Z, Zp,
-                            rbf_weights, self.gpu)
-                    self.locs = locs
-        elif self.locs is None:
-            self.locs = locs
+            if not isinstance(template, nib.Nifti1Image):
+                raise TypeError('template must be a Nifti object or a path to a Nifti object')
+            from ._data_helpers import _nifti_to_brain
+            target = np.asarray(_nifti_to_brain(template)[1], dtype=np.float64)
+        elif locs_arr is not None:
+            target = locs_arr
+        elif members:
+            target = np.vstack([m.locs for m in members])
+        else:
+            raise ValueError('Must specify model locations directly via locs argument, or indirectly via a '
+                             'Model or Brain object (or both)')
+        target, order = _unique_rows(target)
 
-        assert not (self.locs is None), 'Must specify model locations directly via locs argument, or indirectly via a Model or Brain object (or both)'
+        if rbf_width is not None:
+            self.rbf_width = rbf_width
+        elif model_members:
+            self.rbf_width = model_members[0].rbf_width
+        else:
+            self.rbf_width = float(_DEFAULT_RBF_WIDTH)
 
-        #sort locations and force them to be unique
-        self.locs, loc_inds = _unique(self.locs)
-        self.numerator = self.numerator[loc_inds, :][:, loc_inds]
-        self.denominator = self.denominator[loc_inds, :][:, loc_inds]
-        self.n_locs = self.locs.shape[0]
+        if combine != 'fisher' and members:
+            members = [_combine_states(members, combine)]
 
-        if not type(self.locs) == pd.DataFrame:
-            self.locs = pd.DataFrame(data=self.locs, columns=['x', 'y', 'z'])
+        be = self._get_backend()
+        if members:
+            state = _sum_states([_relocate(m, target, self.rbf_width, be) for m in members])
+        else:
+            state = _empty_state(target)
 
-        if not self.date_created:
+        if mask is not None:
+            mask = _check_mask(mask, locs_arr.shape[0] if (template is None and locs_arr is not None)
+                               else target.shape[0])
+            if template is None and locs_arr is not None:
+                if target.shape[0] != locs_arr.shape[0]:
+                    raise ValueError('cannot apply a mask to duplicated locations')
+                mask = mask[np.ix_(order, order)]
+            state.mask = mask if state.mask is None else (state.mask & mask)
+
+        self._set_state(state)
+        self.n_subs = state.n_subs
+
+        if meta is not None:
+            self.meta = copy.deepcopy(dict(meta))
+        else:
+            self.meta = {}
+            for m in reversed(model_members):  # the first model's values are preferred
+                self.meta.update(copy.deepcopy(m.meta))
+        self.meta.setdefault('stable', True)
+
+        if date_created:
+            self.date_created = date_created
+        elif len(items) == 1 and model_members:
+            self.date_created = model_members[0].date_created
+        else:
             self.date_created = time.strftime("%c")
 
-        self.n_locs = self.locs.shape[0]
-        self.n_subs = n_subs
-
-        if not (save is None):
-            if type(save) == str:
+        if save is not None:
+            if isinstance(save, str):
                 self.save(save)
             else:
                 warnings.warn('bad filename, cannot save to disk: ' + str(save))
 
+    ###################################
+    # internal state
+    ###################################
+
+    def _get_backend(self):
+        return get_backend(self.gpu, self.backend)
+
+    def _state(self):
+        """Copy of the model's arrays as a _State."""
+        pos, neg = _split_log(self.numerator)
+        return _State(np.array(pos, dtype=np.float64), np.array(neg, dtype=np.float64),
+                      np.array(self.denominator, dtype=np.float64), self.locs.values.copy(), self.n_subs,
+                      None if self.mask is None else self.mask.copy())
+
+    def _set_state(self, state):
+        self.numerator = _join_log(state.pos, state.neg)
+        self.denominator = state.den
+        self.locs = pd.DataFrame(state.locs, columns=['x', 'y', 'z'])
+        self.mask = state.mask
+        self.n_locs = state.locs.shape[0]
+
+    def copy(self):
+        """
+        Return a deep copy of the model
+
+        Returns
+        ----------
+        model : supereeg.Model
+            A model that shares no data with this one
+        """
+        new = object.__new__(Model)
+        new.__dict__.update(copy.deepcopy(self.__dict__))
+        return new
+
+    ###################################
+    # access
+    ###################################
+
     def get_model(self, z_transform=False):
-        """ Returns a copy of the model in the form of a correlation matrix"""
-        if (self.numerator is None) or (self.denominator is None):
-            m = np.eye(self.n_locs)
-        else:
-            m = _recover_model(self.numerator, self.denominator, z_transform=z_transform)
-            m[np.isnan(m)] = 0
-        return m
+        """
+        Returns a copy of the model in the form of a correlation matrix
+
+        Parameters
+        ----------
+        z_transform : bool
+            If True return Fisher z-transformed correlations (with an infinite
+            diagonal) instead of correlations (default: False)
+
+        Returns
+        ----------
+        model : numpy.ndarray
+            locations x locations matrix.  Pairs of locations with no data, and
+            pairs that are masked out, are 0.
+        """
+        return _recover_model(self.numerator, self.denominator, z_transform=z_transform, mask=self.mask)
 
     def get_locs(self):
-        """ Returns the locations in the model
+        """
+        Returns the locations in the model
+
+        Returns
+        ----------
+        locs : pandas.DataFrame
+            MNI coordinates (x, y, z), one row per location
         """
         return self.locs
 
     def set_locs(self, new_locs, force_include_bo_locs=False):
         """
-        update self.locs to a new set of locations (and blur the correlation matrix accordingly).  if
-        force_include_bo_locs is True (default: False), the final set of locations will also include the old locations.
-        """
+        Change the model's locations in place, blurring the correlation matrix
+        out to locations that are new.
 
-        if force_include_bo_locs:
-            new_locs = _union(self.locs, new_locs)
-        else:
-            new_locs, tmp = _unique(new_locs)
-
-        if _empty(self.locs):
-            self.locs = new_locs
-            if not _empty(new_locs):
-                self.numerator = np.log(self.zeros([new_locs.shape[0], new_locs.shape[0]], dtype=np.complex128))
-                self.denominator = np.zeros_like(self.numerator, dtype=np.float64)
-                self.locs = new_locs
-                self.n_locs = new_locs.shape[0]
-            return
-        elif _empty(new_locs):
-            if not force_include_bo_locs:
-                self.locs = pd.DataFrame(columns=('x', 'y', 'z'))
-                self.n_locs = 0
-                self.numerator = np.array([], dtype=np.complex128)
-                self.denominator = np.array([], dtype=np.float64)
-            return
-
-        new_locs_in_self = _count_overlapping(self.get_locs(), new_locs)
-
-        if np.all(new_locs_in_self):
-            inds = _count_overlapping(new_locs, self.get_locs())
-            self.locs = self.locs.iloc[inds, :]
-            self.n_locs = self.locs.shape[0]
-            self.numerator = self.numerator[inds, :][:, inds]
-            self.denominator = self.denominator[inds, :][:, inds]
-            return
-        else:
-            rbf_weights = _log_rbf(new_locs, self.get_locs())
-            Z = self.get_model(z_transform=True)
-            Zp = _zero_pad_corrmat(Z, self.locs, new_locs)
-            self.numerator, self.denominator = _blur_corrmat(Z, Zp,
-                    rbf_weights, self.gpu)
-            self.locs = new_locs
-
-        self.locs, loc_inds = _unique(self.locs)
-        self.numerator = self.numerator[loc_inds, :][:, loc_inds]
-        self.denominator = self.denominator[loc_inds, :][:, loc_inds]
-        self.n_locs = self.locs.shape[0]
-
-
-
-    def predict(self, bo, nearest_neighbor=False, match_threshold='auto',
-                force_update=False, force_include_bo_locs=True, preprocess='zscore', recon_loc_inds=None):
-        """
-        Takes a brain object and a 'full' covariance model, fills in all
-        electrode timeseries for all missing locations and returns the new brain
-        object
+        Entries between two locations that the model already has are kept
+        exactly (numerator and denominator); entries that involve a new
+        location are radial basis function weighted sums over the model's
+        entries (weight exp(-d**2 / rbf_width) for a distance of d mm).
 
         Parameters
         ----------
-        bo : a Brain, Nifti, or Model object that will be converted to a Brain object.
-        nearest_neighbor : True
-            Default finds the nearest voxel for each subject's electrode
-            location and uses that as revised electrodes location matrix in the
-            prediction.
-        match_threshold : 'auto' or int
-            auto: if match_threshold auto, ignore all electrodes whose distance
-            from the nearest matching voxel is greater than the maximum voxel
-            dimension
-            If value is greater than 0, inlcudes only electrodes that are within
-            that distance of matched voxel
-        force_update : False
-            If True, will update model with patient's correlation matrix.
-        force_include_bo_locs : True
-            If True, and if force_update = False, update the locations in the model to include the locations in the
-            given brain object prior to generating the predictions.  If force_update = True, this parameter is
-            forced to be True (force_update requires updating the locations) and the specified value is ignored.
+        new_locs : pandas.DataFrame or numpy.ndarray
+            MNI coordinates (x, y, z) of the new locations
+
+        force_include_bo_locs : bool
+            If True the model keeps its current locations as well; if False
+            (default) it ends up with new_locs only.
+        """
+        new = np.zeros((0, 3)) if new_locs is None or np.size(new_locs) == 0 else _locs_frame(new_locs).values
+        if force_include_bo_locs:
+            new = np.vstack((self.locs.values, new))
+        target, _ = _unique_rows(new)
+        self._set_state(_relocate(self._state(), target, self.rbf_width, self._get_backend()))
+
+    def set_mask(self, mask):
+        """
+        Set (or remove) the model's mask.
+
+        Parameters
+        ----------
+        mask : numpy.ndarray of bool, or None
+            A symmetric locations x locations matrix whose rows follow
+            ``get_locs()``.  Where it is False the model's correlation is 0
+            (the diagonal stays 1) no matter what data are added later, and
+            that pair of locations contributes nothing when the model is
+            blurred to new locations.  None removes the mask.  The data under
+            the mask are kept, so a mask can be changed or removed later.
+        """
+        self.mask = None if mask is None else _check_mask(mask, self.n_locs)
+
+    def __contains__(self, loc):
+        """True if the 3-vector ``loc`` matches one of the model's locations (np.isclose)."""
+        try:
+            loc = np.asarray(loc, dtype=np.float64).ravel()
+        except (TypeError, ValueError):
+            return False
+        if loc.shape[0] != 3 or self.n_locs == 0:
+            return False
+        return bool(np.any(np.all(np.isclose(self.locs.values, loc), axis=1)))
+
+    ###################################
+    # reconstruction
+    ###################################
+
+    def get_predictor(self, locs, recon_locs=None):
+        """
+        Build the linear map that reconstructs activity from recordings at a
+        fixed set of locations.
+
+        Reconstruction is the Gaussian process conditional mean
+        K_ba pinv(K_aa) y, where a are the observed and b the reconstructed
+        locations and K is this model's correlation matrix (blurred to any
+        location it does not contain).  The weights K_ba pinv(K_aa) depend
+        only on the locations, so they can be computed once and applied to
+        each new sample, for example in real time.  The model is not changed.
+
+        Parameters
+        ----------
+        locs : pandas.DataFrame, numpy.ndarray or supereeg.Brain
+            MNI coordinates (x, y, z) of the observed locations (or a Brain
+            object, whose locations are used), in the order of the columns of
+            the data that will be passed to the predictor
+
+        recon_locs : pandas.DataFrame or numpy.ndarray, optional
+            MNI coordinates (x, y, z) of the locations to reconstruct.
+            Default: all of the model's locations together with the observed
+            locations, sorted.
+
+        Returns
+        ----------
+        predictor : supereeg.predictor.Predictor
+            ``predictor(Y)`` maps z-scored samples (one sample, or samples x
+            observed) to activity at ``predictor.recon_locs``.  Output
+            locations that coincide with an observed location return the
+            observed values.  ``predictor.std`` is the posterior standard
+            deviation at each output location.
+        """
+        obs = _locs_frame(locs)
+        if obs.duplicated().any():
+            raise ValueError('observed locations must be unique')
+        if recon_locs is None:
+            out = pd.DataFrame(_unique_rows(np.vstack((self.locs.values, obs.values)))[0], columns=['x', 'y', 'z'])
+        else:
+            out = _locs_frame(recon_locs)
+
+        needed, _ = _unique_rows(np.vstack((self.locs.values, obs.values, out.values)))
+        be = self._get_backend()
+        state = _relocate(self._state(), needed, self.rbf_width, be)
+
+        a = _match_locs(needed, obs.values)
+        b = _match_locs(needed, out.values)
+        obs_of_out = _match_locs(obs.values, out.values)
+        observed = obs_of_out >= 0
+
+        weights = np.zeros((out.shape[0], obs.shape[0]))
+        var = np.zeros(out.shape[0])
+        if np.any(~observed):
+            Kaa = _corr_block(state, a, a)
+            Kba = _corr_block(state, b[~observed], a)
+            weights[~observed], var[~observed] = _gp_weights(Kaa, Kba)
+        weights[np.flatnonzero(observed), obs_of_out[observed]] = 1
+        std = np.sqrt(np.clip(var, 0, None))
+        labels = np.where(observed, 'observed', 'reconstructed')
+        return Predictor(weights, obs, out, std, labels=labels, backend=be)
+
+    def predict(self, bo, nearest_neighbor=False, match_threshold='auto',
+                force_update=False, force_include_bo_locs=True, preprocess='zscore', recon_loc_inds=None,
+                recon_locs=None, zscore_output=True, return_std=False):
+        """
+        Takes a brain object and a 'full' covariance model, fills in all
+        electrode timeseries for all missing locations and returns the new brain
+        object.  The model itself is not changed.
+
+        Each sample y of z-scored recordings at the observed locations a is
+        mapped to the Gaussian process conditional mean K_ba pinv(K_aa) y at
+        the other locations b, where K is the model's correlation matrix,
+        blurred to any location the model does not contain.
+
+        Parameters
+        ----------
+        bo : supereeg.Brain, supereeg.Nifti or supereeg.Model
+            The recordings.  Nifti and Model objects are converted to a Brain
+            object first.
+        nearest_neighbor : bool
+            If True, move each electrode to the nearest model location before
+            predicting (default: False).
+        match_threshold : 'auto', int or None
+            Only used with nearest_neighbor.  'auto': ignore all electrodes
+            whose distance from the nearest model location is greater than the
+            maximum voxel dimension.  A value greater than 0: include only
+            electrodes within that distance (mm) of the matched location.
+            0: leave the electrodes where they are.  None: always use the
+            nearest location.
+        force_update : bool
+            If True, a copy of the model is updated with the patient's
+            correlation matrix before predicting (default: False).
+        force_include_bo_locs : bool
+            If True (default), electrodes at locations that the model does not
+            contain are used too: the model is blurred out to them.  If False,
+            only electrodes at model locations are used and the others are
+            dropped.  Ignored (True) when force_update is True.
         preprocess : 'zscore' or None
-            The predict algorithm requires the data to be zscored.  However, if
-            your data are already zscored you can bypass this by setting to None.
-        recon_at_loc : electrode ind or None
-            Index for estimated location in model (location in unknown_inds)
+            The predict algorithm requires the data to be zscored (within
+            session).  However, if your data are already zscored you can
+            bypass this by setting to None.
+        recon_loc_inds : int or list of int, optional
+            Return only these reconstructed locations: indices into the
+            reconstructed (not observed) locations, in the order they would
+            have in the full output (or in the order of recon_locs).
+        recon_locs : pandas.DataFrame or numpy.ndarray, optional
+            MNI coordinates (x, y, z) to reconstruct.  The result has exactly
+            these locations, in this order; the model is blurred to any that
+            it does not contain.  Default: all of the model's locations (and
+            the electrodes' own).
+        zscore_output : bool
+            If True (default), each reconstructed timeseries is z-scored
+            within session, which undoes the shrinkage toward zero of the
+            conditional mean.  If False the conditional mean is returned as
+            is, in units of the z-scored input.  Observed locations always
+            hold the (z-scored) input.
+        return_std : bool
+            If True, also return the posterior standard deviation of each
+            returned location (default: False).
 
         Returns
         ----------
         bo_p : supereeg.Brain
-            New brain data object with missing electrode locations filled in
+            New brain data object with missing electrode locations filled in;
+            its ``label`` marks each location as 'observed' or 'reconstructed'
+        std : pandas.Series
+            Only if return_std is True.  For each location of bo_p, the
+            posterior standard deviation sqrt(1 - diag(K_ba pinv(K_aa) K_ab))
+            of the reconstruction (0 for observed locations), in the units of
+            the returned data: with zscore_output=True it is divided by the
+            factor the reconstructed timeseries was divided by (with several
+            sessions, the pooled factor sqrt(sum_s n_s sd_s**2 / sum_s n_s)
+            over sessions s with n_s samples and scale factor sd_s).  It does
+            not include the uncertainty in the model itself.
         """
-
         if not isinstance(bo, Brain):
-            bor = Brain(bo)
-
+            bo = Brain(bo)
         bor = bo.apply_filter(inplace=False)
 
-        # if match_threshold auto, ignore all electrodes whose distance from the
-        # nearest matching voxel is greater than the maximum voxel dimension
         if nearest_neighbor:
             bor = _near_neighbor(bor, self, match_threshold=match_threshold)
 
-        if self.locs.shape[0] > 1000:
-            warnings.warn('Model locations exceed 1000, this may take a while. Go grab a cup of coffee.')
-
-        # if True will update the model with subject's correlation matrix
         if force_update:
             mo = self.update(bor, inplace=False)
+            force_include_bo_locs = True
         else:
             mo = self
 
-        #blur out model to include brain object locations
-        mo.set_locs(bor.get_locs(), force_include_bo_locs=force_include_bo_locs)
+        data = _preprocess_data(bor, preprocess)
+        obs_locs = bor.get_locs()
+        if not force_include_bo_locs:
+            keep = _match_locs(mo.locs.values, obs_locs.values) >= 0
+            if not np.any(keep):
+                raise ValueError('None of the electrodes is at a model location; use '
+                                 'force_include_bo_locs=True or nearest_neighbor=True')
+            data = data[:, keep]
+            obs_locs = obs_locs.iloc[keep].reset_index(drop=True)
 
-        activations = _timeseries_recon(bor, mo, preprocess=preprocess, recon_loc_inds=recon_loc_inds)
+        if recon_locs is None and not force_include_bo_locs:
+            recon_locs = mo.locs
+        predictor = mo.get_predictor(obs_locs, recon_locs=recon_locs)
+        if recon_loc_inds is not None:
+            predictor = predictor.subset(_recon_columns(predictor, recon_loc_inds))
 
-        if not recon_loc_inds:
-            loc_labels = np.array(['observed'] * len(mo.get_locs()))
-            loc_labels[~_count_overlapping(bor.get_locs(), mo.get_locs())] = ['reconstructed']
-            recon_loc = mo.locs
-        else:
-            recon_loc = np.atleast_2d(mo.get_locs().iloc[~_count_overlapping(bor.get_locs(), mo.get_locs())].iloc[recon_loc_inds[0]].values)
-            loc_labels = np.array(['reconstructed'] * len(list(recon_loc_inds)))
+        activations = predictor.predict(data)
+        std = predictor.std.copy()
+        if zscore_output:
+            activations, scale = _zscore_by_session(activations, bor.sessions.values,
+                                                    columns=predictor.labels == 'reconstructed',
+                                                    return_scale=True)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                std = std / scale
 
-        return Brain(data=activations, locs=recon_loc, sessions=bor.sessions, sample_rate=bor.sample_rate,
-                         label=loc_labels.tolist(), filter=None)
+        bo_p = Brain(data=activations, locs=predictor.recon_locs, sessions=bor.sessions,
+                     sample_rate=bor.sample_rate, label=predictor.labels.tolist(), filter=None)
+        if return_std:
+            return bo_p, std
+        return bo_p
 
+    ###################################
+    # combining models
+    ###################################
 
     def update(self, data, inplace=True):
         """
         Update a model with new data.
+
+        The model and the new data are blurred to the union of their
+        locations (with this model's rbf_width) and their numerators and
+        denominators are summed, so every subject keeps its weight.  Masks
+        are combined with a logical and.
 
         Parameters
         ----------
@@ -386,55 +585,136 @@ class Model(object):
         Returns
         ----------
         model : supereeg.Model
-            A new updated model object
+            A new updated model object (only if inplace is False)
         """
-        if inplace:
-            m1 = self
+        _check_stable(self)
+        if isinstance(data, Model):
+            m2 = data
         else:
-            m1 = Model(self)
+            m2 = Model(data, rbf_width=self.rbf_width, gpu=self.gpu, backend=self.backend)
+        _check_stable(m2)
 
-        assert m1.meta['stable']==True, 'solution unstable'
+        be = self._get_backend()
+        target, _ = _unique_rows(np.vstack((self.locs.values, m2.locs.values)))
+        state = _sum_states([_relocate(self._state(), target, self.rbf_width, be),
+                             _relocate(m2._state(), target, self.rbf_width, be)])
+        meta = copy.deepcopy(m2.meta)
+        meta.update(copy.deepcopy(self.meta))  # the first model's values are preferred
 
-        m2 = Model(data, gpu=self.gpu)
-        locs = _union(m1.get_locs(), m2.get_locs())
-
-        m1.set_locs(locs)
-        m2.set_locs(locs)
-
-        m1._set_numerator(np.logaddexp(m1.numerator.real, m2.numerator.real),
-                          np.logaddexp(m1.numerator.imag, m2.numerator.imag))
-        #simplify to ensure that each entry of the numerator has either a non-zero real part OR a non-zero imag part
-        #(or neither).
-        n = _to_log_complex(_to_exp_real(m1.numerator))
-        m1._set_numerator(n.real, n.imag)
-        m1.denominator = np.logaddexp(m1.denominator, m2.denominator)
-        m1.locs = locs
-        m1.n_locs = locs.shape[0]
-        m1.n_subs += m2.n_subs
-
-        #combine meta info
-        if not ((m1.meta is None) and (m2.meta is None)):
-            if m1.meta is None:
-                m1.meta = m2.meta
-            elif (type(m1.meta) == dict) and (type(m2.meta) == dict):
-                m1.meta.update(m2.meta)
-
+        m1 = self if inplace else self.copy()
+        m1._set_state(state)
+        m1.n_subs = state.n_subs
+        m1.meta = meta
         if not inplace:
             return m1
 
-
-    def _set_numerator(self, n_real, n_imag):
+    def __add__(self, other):
         """
-        Internal function for setting the numerator (deals with size mismatches)
-        """
-        self.numerator = np.zeros_like(n_real, dtype=np.complex128)
-        self.numerator.real = n_real
-        self.numerator.imag = n_imag
+        Add two model objects together (see update).  Neither model is
+        changed.  Meta properties are combined across objects, or if
+        properties conflict then the values from the first object are
+        preferred.
 
+        Parameters
+        ----------
+        other : supereeg.Model, supereeg.Brain or supereeg.Nifti
+            Object to be added to the current object
+
+        Returns
+        ----------
+        model : supereeg.Model
+        """
+        return self.update(other, inplace=False)
+
+    def __sub__(self, other):
+        """
+        Subtract one model object from another: the numerators and
+        denominators are subtracted, so ``(a + b) - b`` recovers ``a``
+        whatever the numbers of subjects.  Neither model is changed.  The
+        result's meta property 'stable' is False (subtraction can cancel
+        most of the weight of a cell), and it cannot be updated further.
+
+        Parameters
+        ----------
+        other : supereeg.Model
+            Model to be subtracted from the current object
+
+        Returns
+        ----------
+        model : supereeg.Model
+        """
+        if not isinstance(other, Model):
+            return NotImplemented
+        if self.rbf_width != other.rbf_width:
+            raise ValueError('cannot subtract models with different rbf_width (%s and %s)'
+                             % (self.rbf_width, other.rbf_width))
+        _check_stable(self)
+        _check_stable(other)
+
+        be = self._get_backend()
+        target, _ = _unique_rows(np.vstack((self.locs.values, other.locs.values)))
+        a = _relocate(self._state(), target, self.rbf_width, be)
+        b = _relocate(other._state(), target, self.rbf_width, be)
+
+        pos = np.logaddexp(a.pos, b.neg)
+        neg = np.logaddexp(a.neg, b.pos)
+        den = _log_sub(a.den, b.den)
+        # a cell that keeps less than 1e-9 of its weight is cancellation noise
+        with np.errstate(invalid='ignore'):
+            den[den - a.den < np.log(1e-9)] = -np.inf
+        gone = np.isneginf(den)
+        pos[gone] = -np.inf
+        neg[gone] = -np.inf
+        state = _State(pos, neg, den, target, self.n_subs - other.n_subs, _and_masks(a.mask, b.mask))
+
+        warnings.warn('solution unstable')
+        new = self.copy()
+        new._set_state(state)
+        new.n_subs = state.n_subs
+        new.meta = copy.deepcopy(other.meta)
+        new.meta.update(copy.deepcopy(self.meta))
+        new.meta['stable'] = False
+        new.date_created = time.strftime("%c")
+        return new
+
+    def get_slice(self, loc_inds, inplace=False):
+        """
+        Indexes the model by location
+
+        Parameters
+        ----------
+        loc_inds : int, list, slice or boolean array
+            Locations you wish to keep (indices into ``get_locs()``)
+
+        inplace : bool
+            If True, indexes in place.
+
+        Returns
+        ----------
+        model : supereeg.Model
+            A model of the chosen locations with its numerator, denominator
+            and mask sliced accordingly (only if inplace is False).  The
+            locations stay sorted.
+        """
+        inds = np.atleast_1d(np.arange(self.n_locs)[loc_inds])
+        full = self._state()
+        ix = np.ix_(inds, inds)
+        state = _sorted_state(_State(full.pos[ix], full.neg[ix], full.den[ix], full.locs[inds], full.n_subs,
+                                     None if full.mask is None else full.mask[ix]))
+        target = self if inplace else self.copy()
+        target._set_state(state)
+        target.date_created = time.strftime("%c")
+        if not inplace:
+            return target
+
+    ###################################
+    # output
+    ###################################
 
     def info(self):
         """
         Print info about the model object
+
         Prints the number of electrodes, number of subjects, date created,
         and any optional meta data.
         """
@@ -447,30 +727,39 @@ class Model(object):
     def plot_data(self, savefile=None, show=True, **kwargs):
         """
         Plot the supereeg model as a correlation matrix
+
         This function wraps seaborn's heatmap and accepts any inputs that seaborn
         supports for models less than 2000x2000.  If the model is larger, the plot cannot be
         generated without specifying a savefile.
 
         Parameters
         ----------
+        savefile : str
+            File to save a large model's plot to
+
         show : bool
             If False, image not rendered (default : True)
+
+        **kwargs
+            Passed to seaborn.heatmap
 
         Returns
         ----------
         ax : matplotlib.Axes
             An axes object
         """
+        import matplotlib.pyplot as plt
 
         corr_mat = self.get_model(z_transform=False)
 
         if np.shape(corr_mat)[0] < 2000:
-            ax = sns.heatmap(corr_mat, cbar_kws = {'label': 'correlation'}, **kwargs)
+            import seaborn as sns
+            ax = sns.heatmap(corr_mat, cbar_kws={'label': 'correlation'}, **kwargs)
         else:
-            if savefile == None:
+            if savefile is None:
                 raise NotImplementedError('Cannot plot large models when savefile is None')
-            else:
-                ax = _plot_borderless(corr_mat, savefile=savefile, vmin=-1, vmax=1, cmap='Spectral')
+            from ._model_helpers import _plot_borderless
+            ax = _plot_borderless(corr_mat, savefile=savefile, vmin=-1, vmax=1, cmap='Spectral')
         if show:
             plt.show()
 
@@ -478,26 +767,27 @@ class Model(object):
 
     def plot_locs(self, pdfpath=None):
         """
-        Plots electrode locations from brain object
+        Plots the model's locations
 
         Parameters
         ----------
         pdfpath : str
-        A name for the file.  If the file extension (.pdf) is not specified, it will be appended.
+            A name for the file.  If the file extension (.pdf) is not specified, it will be appended.
         """
+        from ._data_helpers import _plot_locs_connectome, _plot_locs_hyp
 
-        locs = self.locs
-        if self.locs .shape[0] <= 10000:
-            _plot_locs_connectome(locs, pdfpath)
+        if self.locs.shape[0] <= 10000:
+            _plot_locs_connectome(self.locs, pdfpath=pdfpath)
         else:
-            _plot_locs_hyp(locs, pdfpath)
+            _plot_locs_hyp(self.locs, pdfpath)
 
     def save(self, fname, compression='blosc'):
         """
         Save method for the model object
+
         The data will be saved as a 'mo' file, which is a dictionary containing
-        the elements of a model object saved in the hd5 format using
-        `deepdish`.
+        the elements of a model object (numerator, denominator, locs, n_subs,
+        meta, date_created, rbf_width and mask) saved in the HDF5 format.
 
         Parameters
         ----------
@@ -505,198 +795,281 @@ class Model(object):
             A name for the file.  If the file extension (.mo) is not specified,
             it will be appended.
         compression : str
-            The kind of compression to use.  See the deepdish documentation for
-            options: http://deepdish.readthedocs.io/en/latest/api_io.html#deepdish.io.save
+            The kind of compression to use: 'gzip', 'lzf', 'blosc' (stored as
+            gzip) or None.
         """
 
         mo = {
-            'numerator' : self.numerator,
-            'denominator' : self.denominator,
-            'locs' : self.locs,
-            'n_subs' : self.n_subs,
-            'meta' : self.meta,
-            'date_created' : self.date_created,
-            'rbf_width' : self.rbf_width
+            'numerator': self.numerator,
+            'denominator': self.denominator,
+            'locs': self.locs,
+            'n_subs': self.n_subs,
+            'meta': self.meta,
+            'date_created': self.date_created,
+            'rbf_width': self.rbf_width,
+            'mask': self.mask
         }
 
-        if fname[-3:]!='.mo':
-            fname+='.mo'
+        if fname[-3:] != '.mo':
+            fname += '.mo'
 
         save_dict_to_hdf5(fname, mo, compression=compression)
 
-    def get_slice(self, loc_inds, inplace=False):
-        """
-        Indexes brain object data
-
-        Parameters
-        ----------
-        sample_inds : int or list
-            Times you wish to index
-
-        loc_inds : int or list
-            Locations you with to index
-
-        inplace : bool
-            If True, indexes in place.
-
-        """
-        numerator = self.numerator[loc_inds][:, loc_inds]
-        denominator = self.denominator[loc_inds][:, loc_inds]
-        locs = self.locs.iloc[loc_inds]
-        n_subs = self.n_subs
-        meta = self.meta
-        date_created = time.strftime("%c")
-
-        if inplace:
-            self.numerator = numerator
-            self.denominator = denominator
-            self.locs = locs
-            self.n_subs = n_subs
-            self.meta = meta
-            self.date_created = date_created
-        else:
-            return Model(numerator=numerator, denominator=denominator, locs=locs,
-                         n_subs=n_subs, meta=meta, date_created=date_created, rbf_width=self.rbf_width)
-
-    def __add__(self, other):
-        """
-        Add two model objects together. The models must have matching
-        locations.  Meta properties are combined across objects, or if properties
-        conflict then the values from the first object are preferred.
-        Parameters
-        ----------
-        other: Model object to be added to the current object
-        """
-
-        return self.update(other, inplace=False)
-
-    def __sub__(self, other):
-        """
-        Subtract one model object from another.  Meta property, stable is updated to False.
-
-        Parameters
-        ----------
-        other: Model object to be subtracted from the current object
-        """
-
-        assert type(other) == Model, 'Unsupported data type for subtraction from Model object: ' + str(type(other))
-
-        m1 = self
-        m2 = other
-
-        assert m1.rbf_width == m2.rbf_width
-
-        locs = _union(m1.get_locs(), m2.get_locs())
-
-        m1.set_locs(locs)
-        m2.set_locs(locs)
-
-        m1.meta.update(m2.meta)
-
-        meta = copy.deepcopy(m1.meta)
-
-        assert meta['stable'] == True, 'Model is numerically unstable; cannot update model'
-
-        meta['stable'] = False
-
-        warnings.warn('solution unstable')
-
-
-        m1_z = m1.n_subs * m1.get_model(z_transform=True)
-        m2_z = m2.n_subs * m2.get_model(z_transform=True)
-
-        m2_z[np.where(np.isnan(m2_z))] = 0
-        np.fill_diagonal(m2_z, 1)
-
-        return Model(data=_z2r(np.divide(np.subtract(m1_z,m2_z), (m1.n_subs-m2.n_subs))),
-                     locs=locs, n_subs=m1.n_subs - m2.n_subs, meta=meta, rbf_width=m1.rbf_width)
-
-
 
 ###################################
-# helper functions for init
+# model state: log-space arrays at sorted, unique locations
 ###################################
 
-def _handle_superuser(self, numerator, denominator, locs, n_subs):
-    """Shortcuts model building if these args are passed"""
-    self.numerator = numerator
-    self.denominator = denominator
+class _State:
+    """Log positive/negative numerator parts, log denominator, locations, subject count and mask."""
+    __slots__ = ('pos', 'neg', 'den', 'locs', 'n_subs', 'mask')
 
-    # if locs arent already a df, turn them into df
-    if isinstance(locs, pd.DataFrame):
+    def __init__(self, pos, neg, den, locs, n_subs, mask=None):
+        self.pos = pos
+        self.neg = neg
+        self.den = den
         self.locs = locs
-    else:
-        self.locs = pd.DataFrame(locs, columns=['x', 'y', 'z'])
+        self.n_subs = n_subs
+        self.mask = mask
 
-    self.n_subs = n_subs
 
-def _create_locs(self, locs, template):
-    """get locations from template, or from locs arg"""
-    if locs is None:
-        if template is None:
-            template = _gray(20)
-        nii_data, nii_locs, nii_meta = _nifti_to_brain(template)
-        self.locs = pd.DataFrame(nii_locs, columns=['x', 'y', 'z'])
-    else:
-        self.locs = pd.DataFrame(locs, columns=['x', 'y', 'z'])
-    if self.locs.shape[0]>1000:
-        warnings.warn('Model locations exceed 1000, this may take a while. Go get a cup of coffee or brew some tea!')
+def _unique_rows(X):
+    """Sorted unique rows of a locations array and the index of the first occurrence of each."""
+    X = np.asarray(X, dtype=np.float64)
+    if X.size == 0:
+        return np.zeros((0, 3)), np.zeros(0, dtype=int)
+    return np.unique(X, axis=0, return_index=True)
 
-def _bo2model(bo, locs, width=20):
-    """Returns numerator and denominator given a brain object"""
-    sub_corrmat = _get_corrmat(bo)
-    #np.fill_diagonal(sub_corrmat, 0)
-    sub_corrmat_z = _r2z(sub_corrmat)
-    sub_rbf_weights = _log_rbf(locs, bo.get_locs(), width=width)
-    n, d = _blur_corrmat(sub_corrmat_z, sub_rbf_weights)
-    return n, d, 1
 
-def _mo2model(mo, locs, width=20):
-    """Returns numerator and denominator for model object"""
+def _check_width(width):
+    if isinstance(width, (bool, str)) or not np.isscalar(width) or not np.isfinite(width) or not width > 0:
+        raise ValueError('rbf_width must be a positive number, got %r' % (width,))
+    return float(width)
 
-    if not isinstance(locs, pd.DataFrame):
-        locs = pd.DataFrame(locs, columns=['x', 'y', 'z'])
-    if locs.equals(mo.locs):
-        return mo.numerator.copy(), mo.denominator.copy(), mo.n_subs
-    else:
-        # if the locations are not equivalent, map input model into locs space
-        sub_corrmat_z = _recover_model(mo.numerator, mo.denominator, z_transform=True)
-        #np.fill_diagonal(sub_corrmat_z, 0)
-        sub_rbf_weights = _log_rbf(locs, mo.locs, width=width)
-        n, d = _blur_corrmat(sub_corrmat_z, sub_rbf_weights)
-        return n, d, mo.n_subs
 
-def _force_update(mo, bo, width=20):
-    # get subject-specific correlation matrix
-    sub_corrmat = _get_corrmat(bo)
+def _check_mask(mask, n):
+    mask = np.asarray(mask)
+    if mask.shape != (n, n):
+        raise ValueError('mask must be a %d x %d (locations x locations) matrix, got shape %s' % (n, n, mask.shape))
+    mask = mask.astype(bool)
+    if not np.array_equal(mask, mask.T):
+        raise ValueError('mask must be symmetric')
+    return mask
 
-    # fill diag with zeros
-    #np.fill_diagonal(sub_corrmat, 0) # <- possible failpoint
 
-    # z-score the corrmat
-    sub_corrmat_z = _r2z(sub_corrmat)
+def _and_masks(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a & b
 
-    # get _rbf weights
-    sub__rbf_weights = _log_rbf(mo.locs, bo.get_locs(), width=width)
 
-    #  get subject expanded correlation matrix
-    num_corrmat_x, denom_corrmat_x = _blur_corrmat(sub_corrmat_z, sub__rbf_weights)
+def _check_stable(mo):
+    if not mo.meta.get('stable', True):
+        raise UnstableModelError('Model is numerically unstable (it came out of a subtraction); '
+                                 'cannot combine it with more data')
 
-    # add in new subj data
-    #with np.errstate(invalid='ignore'):
-    n = mo.numerator.copy()
-    n.real = np.logaddexp(n.real, num_corrmat_x.real)
-    n.imag = np.logaddexp(n.imag, num_corrmat_x.imag)
-    return _recover_model(n, np.logaddexp(mo.denominator, denom_corrmat_x), z_transform=True)
 
-def _recover_model(num, denom, z_transform=False):
-    warnings.simplefilter('ignore')
+def _sorted_state(state):
+    """Sort a state's locations and drop duplicates (keeping the first occurrence)."""
+    locs, inds = _unique_rows(state.locs)
+    if locs.shape[0] == state.locs.shape[0] and np.array_equal(inds, np.arange(len(inds))):
+        return state
+    ix = np.ix_(inds, inds)
+    return _State(state.pos[ix], state.neg[ix], state.den[ix], locs, state.n_subs,
+                  None if state.mask is None else state.mask[ix])
 
-    m = np.divide(_to_exp_real(num), np.exp(denom)) #numerator and denominator are in log units
+
+def _empty_state(locs):
+    n = locs.shape[0]
+    return _State(np.full((n, n), -np.inf), np.full((n, n), -np.inf), np.full((n, n), -np.inf), locs, 0)
+
+
+def _state_from_logs(numerator, denominator, locs, n_subs):
+    """State from log-space numerator and denominator arrays (as stored in .mo files)."""
+    numerator = np.asarray(numerator)
+    denominator = np.asarray(denominator)
+    n = locs.shape[0]
+    if numerator.ndim != 2 or numerator.shape[0] != numerator.shape[1]:
+        raise ValueError('numerator must be a square matrix')
+    if denominator.ndim != 2 or denominator.shape[0] != denominator.shape[1]:
+        raise ValueError('denominator must be a square matrix')
+    if numerator.shape != denominator.shape:
+        raise ValueError('numerator and denominator must be the same shape')
+    if numerator.shape[0] != n:
+        raise ValueError('number of locations must match the size of the numerator and denominator matrices')
+    pos, neg = _split_log(numerator)
+    pos = np.array(pos, dtype=np.float64)
+    neg = np.array(neg, dtype=np.float64)
+    den = np.array(denominator.real, dtype=np.float64)
+    # entries that older versions wrote as NaN hold nothing
+    pos[np.isnan(pos)] = -np.inf
+    neg[np.isnan(neg)] = -np.inf
+    den[np.isnan(den)] = -np.inf
+    # the diagonal carries no information (a location's correlation with itself is 1)
+    np.fill_diagonal(pos, -np.inf)
+    np.fill_diagonal(neg, -np.inf)
+    return _sorted_state(_State(pos, neg, den, np.array(locs, dtype=np.float64), n_subs))
+
+
+def _state_from_corrmat(R, locs, n_subs):
+    """State from a correlation matrix that stands for n_subs subjects."""
+    R = np.array(R, dtype=np.float64)
+    if R.ndim != 2 or R.shape[0] != R.shape[1]:
+        raise ValueError('a correlation matrix must be square')
+    if locs.shape[0] != R.shape[0]:
+        raise ValueError('number of locations must match the size of the given correlation matrix')
+    if not n_subs > 0:
+        raise ValueError('n_subs must be positive for a correlation matrix')
+    if not np.allclose(R, R.T, equal_nan=True):
+        warnings.warn('The correlation matrix is not symmetric; using the average of it and its transpose')
+        R = (R + R.T) / 2
+    off = ~np.eye(R.shape[0], dtype=bool)
+    with np.errstate(invalid='ignore'):
+        valid = off & ~np.isnan(R) & (np.abs(R) <= 1)
+    if np.any(off & ~np.isnan(R) & ~valid):
+        warnings.warn('Correlations outside [-1, 1] are treated as missing')
+    z = _r2z(np.where(valid, R, 0.0))
+    state = _State(None, None, None, np.array(locs, dtype=np.float64), n_subs)
+    num = _to_log_complex(z * float(n_subs))
+    state.pos, state.neg = num.real.copy(), num.imag.copy()
+    with np.errstate(divide='ignore'):
+        state.den = np.log(np.where(valid | ~off, float(n_subs), 0.0))
+    return _sorted_state(state)
+
+
+def _combine_states(members, method):
+    """Average states at identical locations with average_corrmats; returns one state."""
+    first = members[0]
+    for m in members[1:]:
+        if m.locs.shape != first.locs.shape or not np.array_equal(m.locs, first.locs):
+            raise ValueError("combine=%r needs every member of data to have identical locations; use "
+                             "combine='fisher' to average data at different locations" % (method,))
+    n = first.locs.shape[0]
+    full = np.arange(n)
+    R = average_corrmats([_corr_block(m, full, full) for m in members], method=method,
+                         weights=[m.n_subs for m in members])
+    state = _state_from_corrmat(R, first.locs, sum(m.n_subs for m in members))
+    for m in members:
+        state.mask = _and_masks(state.mask, m.mask)
+    return state
+
+
+def _sum_states(states):
+    """Sum states that are at identical locations."""
+    first = states[0]
+    pos, neg, den, mask, n_subs = first.pos, first.neg, first.den, first.mask, first.n_subs
+    for s in states[1:]:
+        pos = np.logaddexp(pos, s.pos)
+        neg = np.logaddexp(neg, s.neg)
+        den = np.logaddexp(den, s.den)
+        mask = _and_masks(mask, s.mask)
+        n_subs = n_subs + s.n_subs
+    return _State(pos, neg, den, first.locs, n_subs, mask)
+
+
+def _relocate(state, target, width, backend):
+    """
+    Move a state to the (sorted, unique) target locations.
+
+    Entries between two target locations that the state already has are
+    copied; rows and columns of new locations are blurred from the state's
+    entries (see _blur_corrmat); entries that involve a new location are
+    unmasked.
+    """
+    n = target.shape[0]
+    idx = _match_locs(state.locs, target)
+    new = idx < 0
+    old = np.flatnonzero(~new)
+    src = np.ix_(idx[old], idx[old])
+    dst = np.ix_(old, old)
+
+    out = _empty_state(target)
+    out.n_subs = state.n_subs
+    for name in ('pos', 'neg', 'den'):
+        getattr(out, name)[dst] = getattr(state, name)[src]
+    if state.mask is not None:
+        out.mask = np.ones((n, n), dtype=bool)
+        out.mask[dst] = state.mask[src]
+
+    if np.any(new) and state.locs.shape[0] > 1:
+        rows = np.flatnonzero(new)
+        weights = _log_rbf(target, state.locs, width=width)
+        blurred = _blur_corrmat(state.pos, state.neg, state.den, weights[rows], weights,
+                                backend=backend, mask=state.mask, skip=rows)
+        upper = np.triu_indices(len(rows), 1)
+        for name, B in zip(('pos', 'neg', 'den'), blurred):
+            # both (x, y) and (y, x) were computed for pairs of new locations: keep one
+            sub = B[:, rows]
+            sub[(upper[1], upper[0])] = sub[upper]
+            B[:, rows] = sub
+            B[np.arange(len(rows)), rows] = -np.inf
+            M = getattr(out, name)
+            M[rows, :] = B
+            M[:, rows] = B.T
+    return out
+
+
+def _corr_block(state, rows, cols, z_transform=False):
+    """Correlations (or Fisher z values) between two sets of a state's locations."""
+    rows = np.asarray(rows, dtype=int)
+    cols = np.asarray(cols, dtype=int)
+    ix = np.ix_(rows, cols)
+    z = _z_from_logs(state.pos[ix], state.neg[ix], state.den[ix])
+    if state.mask is not None:
+        z[~state.mask[ix]] = 0
+    same = rows[:, None] == cols[None, :]
+    if z_transform:
+        z[same] = np.inf
+        return z
+    r = np.tanh(z)
+    r[same] = 1
+    return r
+
+
+def _z_from_logs(pos, neg, den):
+    """
+    Fisher z values from a log-space numerator and denominator.  The division
+    is done in log space, so entries whose numerator and denominator are both
+    tiny (locations far from any data) keep their value.  Entries with no
+    weight, and entries where infinite positive and negative evidence cancel,
+    are 0.
+    """
+    with np.errstate(over='ignore', invalid='ignore'):
+        z = np.exp(pos - den) - np.exp(neg - den)
+    z[np.isneginf(den) | np.isnan(z)] = 0
+    return z
+
+
+def _recover_model(num, denom, z_transform=False, mask=None):
+    """
+    Correlation matrix (or Fisher z matrix) held by a log-space numerator and
+    denominator.
+
+    Parameters
+    ----------
+    num : numpy.ndarray
+        Log-space numerator (see Model)
+    denom : numpy.ndarray
+        Log-space denominator
+    z_transform : bool
+        If True return Fisher z values with an infinite diagonal; otherwise
+        correlations with a unit diagonal
+    mask : numpy.ndarray of bool, optional
+        Entries that are False are 0
+
+    Returns
+    ----------
+    m : numpy.ndarray
+    """
+    pos, neg = _split_log(num)
+    m = _z_from_logs(pos, neg, np.asarray(denom, dtype=np.float64))
+    if mask is not None:
+        m[~np.asarray(mask, dtype=bool)] = 0
     if z_transform:
         np.fill_diagonal(m, np.inf)
         return m
-    else:
-        m = _z2r(m)
-        np.fill_diagonal(m, 1)
-        return m
+    m = np.tanh(m)
+    np.fill_diagonal(m, 1)
+    return m
