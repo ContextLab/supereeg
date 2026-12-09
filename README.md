@@ -4,7 +4,7 @@
 
 [supereeg](https://github.com/ContextLab/supereeg) (name inspired by Robert Sawyer's [The Terminal Experiment](https://en.wikipedia.org/wiki/The_Terminal_Experiment)) is a (fictional) tool for recording the electrical activities of every neuron in the living human brain.  Our approach is somewhat less ambitious, but (we think) still "super" cool: obtain high spatiotemporal estimates of activity patterns throughout the brain using data from a small(ish) number of  [implanted electrodes](https://en.wikipedia.org/wiki/Electrocorticography).  The toolbox is designed to analyze ECoG (electrocorticographic) data, e.g. from epilepsy patients undergoing pre-surgical evaluation.
 
-The way the technique works is to leverage data from different patients' brains (who had electrodes implanted in different locations) to learn a "correlation model" that describes how activity patterns at different locations throughout the brain relate.  Given this model, along with data from a sparse set of locations, we use Gaussian process regression to "fill in" what the patients' brains were "most probably" doing when those recordings were taken.  Details on our approach may be found in [this paper](https://doi.org/10.1093/cercor/bhaa115).  You may also be interested in watching [this talk](https://www.youtube.com/watch?v=t6snLszEneA&feature=youtu.be&t=35) or reading this [blog post](https://community.sfn.org/t/supereeg-ecog-data-breaks-free-from-electrodes/8344) from a recent conference.
+The way the technique works is to leverage data from different patients' brains (who had electrodes implanted in different locations) to learn a "correlation model" that describes how activity patterns at different locations throughout the brain relate.  Given this model, along with data from a sparse set of locations, we use Gaussian process regression to "fill in" what the patients' brains were "most probably" doing when those recordings were taken.  Details on our approach may be found in [this paper](https://doi.org/10.1093/cercor/bhaa115).  You may also be interested in watching [this talk](https://www.youtube.com/watch?v=t6snLszEneA&feature=youtu.be&t=35).
 
 Although our toolbox is designed with ECoG data in mind, in theory this tool could be applied to a very general set of applications.  The general problem we solve is: given known (correlational) structure of a large number of "features," and given that (at any one time) you only observe some of those features, how much can you infer about what the remaining features are doing?
 
@@ -52,10 +52,10 @@ To enable GPU acceleration for building models, pass `gpu=True` to `se.Model`.  
     - [Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
     - [Debian](https://docs.docker.com/engine/install/debian/)
 2. Launch Docker and adjust the preferences to allocate sufficient resources (e.g. > 4GB RAM)
-3. Build the docker image by opening a terminal in the desired folder and enter `docker pull contextualdynamicslab/supereeg`
-4. Use the image to create a new container for the workshop
-    - The command below will create a new container that will map your computer's `Desktop` to `/mnt` within the container, so that location is shared between your host OS and the container. Feel free to change `Desktop` to whatever folder you prefer to share instead, but make sure to provide the full path. The command will also share port `8888` with your host computer so any jupyter notebooks launched from *within* the container will be accessible at `localhost:8888` in your web browser (or `192.168.99.100:8888` if using Docker Toolbox)
-    - `docker run -it -p 8888:8888 --name supereeg -v ~/Desktop:/mnt contextualdynamicslab/supereeg `
+3. Build the docker image: download (or clone) this repository, open a terminal in its top folder, and enter `docker build -f docker/Dockerfile -t supereeg .`
+4. Use the image to create a new container
+    - The command below will create a new container that will map your computer's `Desktop` to `/mnt` within the container, so that location is shared between your host OS and the container. Feel free to change `Desktop` to whatever folder you prefer to share instead, but make sure to provide the full path. The command will also share port `8888` with your host computer so any jupyter notebooks launched from *within* the container will be accessible at `localhost:8888` in your web browser
+    - `docker run -it -p 8888:8888 --name supereeg -v ~/Desktop:/mnt supereeg`
     - You should now see the `root@` prefix in your terminal, if so you've successfully created a container and are running a shell from *inside*!
 5. To launch Jupyter: `jupyter notebook --no-browser --ip=0.0.0.0 --allow-root`
 6. (Optional) Connect Docker to [PyCharm](https://www.jetbrains.com/help/pycharm/using-docker-as-a-remote-interpreter.html) or another IDE
@@ -70,7 +70,7 @@ To enable GPU acceleration for building models, pass `gpu=True` to `se.Model`.  
 
 <h2>Requirements</h2>
 
-The toolbox is currently supported on Mac and Linux.  It has not been tested on Windows (and we expect key functionality not to work properly on Windows systems). If using Windows, consider using Windows Subsystem for Linux or a Docker container.
+The toolbox is tested on Linux, macOS and Windows, with Python 3.10 through 3.14.
 
 Dependencies: python 3.10 or later, and the packages listed under `dependencies` in [pyproject.toml](pyproject.toml), which pip installs for you.  The optional dependencies are described above; `pytest` is needed for development.
 
@@ -116,7 +116,7 @@ The preferred way to contribute to supereeg is to fork the main repository on Gi
 
 + If your pull request addresses an issue, please use the title to describe the issue and mention the issue number in the pull request description to ensure a link is created to the original issue.
 
-+ All public methods should be documented in the README.
++ All public functions and methods should have a docstring and be listed in the API reference (`docs/api.rst`).
 
 + Each high-level plotting function should have a simple example in the examples folder. This should be as simple as possible to demonstrate the method.
 
