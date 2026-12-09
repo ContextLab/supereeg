@@ -2,8 +2,10 @@
 Array backends for supereeg's heavy linear algebra.
 
 Two operations dominate the cost of building and using a model: the matrix
-products that blur a correlation model out to new locations, and the product
-of the reconstruction weights with the recorded data.  Both can run on
+products that blur correlation matrices out to the model's locations (summed
+over every subject at once, followed by element-wise logarithms over the whole
+locations x locations matrix), and the product of the reconstruction weights
+with the recorded data.  Both can run on
 
 - ``numpy`` (the default; float64, BLAS on the CPU), or
 - ``torch`` on a GPU: ``'cuda'`` (float64) or ``'mps'`` (Apple silicon).
@@ -48,6 +50,29 @@ class NumpyBackend:
         """Return ``A @ B`` as a float64 numpy array."""
         return A @ B
 
+    def log_blur_sum(self, weights, mats, shift):
+        """
+        Log of a sum of blurred matrices; see :func:`_log_blur_sum`.
+        """
+        W = np.hstack(weights)
+        Wt = np.ascontiguousarray(W.T)
+        out = []
+        bad = None
+        for t in range(3):
+            G = np.hstack([Wb @ mb[t] for Wb, mb in zip(weights, mats)])
+            X = G @ Wt
+            del G
+            X += X.T.copy()  # exactly symmetric (the two halves of the sum differ in rounding)
+            X *= 0.5
+            if t == 2:
+                bad = ~(X > self.tiny)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                np.maximum(X, 0.0, out=X)
+                np.log(X, out=X)
+            X += shift[:, None] + shift[None, :]  # one sum, so that the result stays symmetric
+            out.append(X)
+        return out[0], out[1], out[2], bad
+
     def __repr__(self):
         return "<supereeg backend: numpy (float64)>"
 
@@ -87,8 +112,76 @@ class TorchBackend:
         """Return ``A @ B`` as a float64 numpy array."""
         return self._numpy(self._tensor(A) @ self._tensor(B))
 
+    def log_blur_sum(self, weights, mats, shift):
+        """
+        Log of a sum of blurred matrices; see :func:`_log_blur_sum`.
+
+        The products, the logarithms and (in float64) the shifts are computed
+        on the device; only the three results and the mask of unresolved
+        entries are copied back.
+        """
+        torch = self.torch
+        Ws = [self._tensor(Wb) for Wb in weights]
+        Wt = torch.cat(Ws, dim=1).T.contiguous()
+        on_device = self.dtype == np.float64
+        if on_device:
+            s = torch.from_numpy(np.ascontiguousarray(shift, dtype=np.float64)).to(self.device)
+        out = []
+        bad = None
+        for t in range(3):
+            G = torch.cat([Wb @ self._tensor(mb[t]) for Wb, mb in zip(Ws, mats)], dim=1)
+            X = G @ Wt
+            del G
+            X = (X + X.T) * 0.5  # exactly symmetric (the two halves of the sum differ in rounding)
+            if t == 2:
+                bad = (~(X > self.tiny)).cpu().numpy()
+            X = X.clamp_(min=0).log_()
+            if on_device:
+                X += s[:, None] + s[None, :]  # one sum, so that the result stays symmetric
+                out.append(self._numpy(X))
+            else:
+                # float32 on the device: the shifts (hundreds of log units) are added in float64
+                Xn = self._numpy(X)
+                Xn += shift[:, None] + shift[None, :]
+                out.append(Xn)
+            del X
+        return out[0], out[1], out[2], bad
+
     def __repr__(self):
         return "<supereeg backend: torch on %s (%s)>" % (self.device, self.dtype)
+
+
+def _log_blur_sum(backend, weights, mats, shift):
+    """
+    Sum of blurred matrices over members, in log space.
+
+    Parameters
+    ----------
+    backend : backend object
+        Where to compute
+
+    weights : list of ndarray
+        One n x k_b array of (scaled, linear) weights per member b
+
+    mats : list of [P, Q, E]
+        Per member, three k_b x k_b (scaled, linear) matrices: the positive and
+        negative parts of the numerator and the denominator
+
+    shift : ndarray
+        n log scale factors: entry (x, y) of each sum is multiplied by
+        exp(shift[x] + shift[y])
+
+    Returns
+    -------
+    pos, neg, den : ndarray
+        n x n float64: log(sum_b W_b @ M_b @ W_b.T) + shift[x] + shift[y] for
+        each of the three matrices; -inf where the sum is not positive
+
+    bad : ndarray of bool
+        n x n: entries whose denominator sum is at most backend.tiny, which the
+        linear-space products cannot resolve
+    """
+    return backend.log_blur_sum(weights, mats, shift)
 
 
 def _torch_devices(torch):
