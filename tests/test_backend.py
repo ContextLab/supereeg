@@ -283,3 +283,124 @@ def test_gpu_predict_matches_numpy_predict():
     assert np.abs(on_device - Y @ p_gpu.weights.T).max() < recon_tol
     # one sample at a time stays on the CPU and equals the batch
     assert np.allclose(p_gpu.predict(Y[17]), on_device[17], rtol=0, atol=recon_tol)
+
+
+###################################
+# building a model with one summed product over all members
+###################################
+
+def _relocation_cases():
+    """(name, members, target, width) cases for the summed relocation."""
+    from supereeg.model import _state_from_corrmat
+    from supereeg._model_helpers import _brain_corrmat
+    locs, bos = _brains(120, 15, 6, seed=3)
+    target = np.unique(locs, axis=0)
+    brains = [_state_from_corrmat(_brain_corrmat(b), b.get_locs().values, 1) for b in bos]
+    cases = [('brains at model locations', brains, target, 20.0),
+             # narrow kernel: many entries are beyond linear-space arithmetic and are redone in log space
+             ('narrow kernel', brains, target, 1.0)]
+    # a brain far from every other one, and a model with a masked pair among the members
+    far = se.Brain(data=np.random.default_rng(4).standard_normal((300, 4)),
+                   locs=np.array([[150., 150., 150.], [152., 149., 151.], [148., 153., 150.], [151., 151., 146.]]),
+                   sample_rate=100)
+    mo = Model(bos[:2], locs=locs[:40])
+    mstate = mo._state()
+    mstate.mask = np.ones((mo.n_locs, mo.n_locs), dtype=bool)
+    mstate.mask[1, 2] = mstate.mask[2, 1] = False
+    extra = np.vstack((target, far.get_locs().values))
+    cases.append(('model with a mask, brains and a far brain',
+                  [mstate] + brains[2:] + [_state_from_corrmat(_brain_corrmat(far), far.get_locs().values, 1)],
+                  np.unique(extra, axis=0), 20.0))
+    # a member that needs no blurring (it has every target location) and a single-location member
+    single = _state_from_corrmat(np.eye(1), locs[:1], 1)
+    cases.append(('member at the target locations and a single location',
+                  [mo._state(), single] + brains[:3], np.unique(locs[:40], axis=0), 20.0))
+    return cases
+
+
+def _reference(members, target, width):
+    from supereeg.model import _relocate, _sum_states
+    return _sum_states(_relocate(m, target, width, get_backend()) for m in members)
+
+
+def _z_values(state):
+    with np.errstate(over='ignore', invalid='ignore'):
+        z = np.exp(state.pos - state.den) - np.exp(state.neg - state.den)
+    return np.where(np.isfinite(state.den), z, 0.0)
+
+
+@pytest.mark.parametrize('case', range(4))
+def test_summed_relocation_matches_member_by_member(case):
+    from supereeg.model import _relocate_sum
+    name, members, target, width = _relocation_cases()[case]
+    new = _relocate_sum(members, target, width, get_backend())
+    ref = _reference(members, target, width)
+    assert np.array_equal(np.isfinite(new.den), np.isfinite(ref.den)), name
+    finite = np.isfinite(ref.den)
+    assert np.abs(new.den[finite] - ref.den[finite]).max() < 1e-9, name
+    for a, b in ((new.pos, ref.pos), (new.neg, ref.neg)):
+        # numerator parts are compared where they matter: within 200 log units of the
+        # denominator.  A part e**200 times smaller than the denominator changes no z value
+        # (by 1e-87), and the summed products resolve parts only down to about e**-249 of the
+        # denominator (smaller ones come out as -inf), the member-by-member blur further
+        with np.errstate(invalid='ignore'):
+            near_a, near_b = a - new.den > -200, b - ref.den > -200
+        assert np.array_equal(near_a, near_b), name
+        assert np.abs(a[near_a] - b[near_a]).max() < 1e-9, name
+    for M in (new.pos, new.neg, new.den):
+        assert np.array_equal(M, M.T), name        # exactly symmetric
+    assert np.abs(_z_values(new) - _z_values(ref)).max() < 1e-10, name
+    assert new.n_subs == ref.n_subs
+    assert (new.mask is None) == (ref.mask is None)
+    if ref.mask is not None:
+        assert np.array_equal(new.mask, ref.mask)
+
+
+def test_summed_relocation_uses_the_log_space_fallback():
+    from supereeg.model import _relocate_sum, _log_blur_sum
+    import supereeg.model as model_module
+    name, members, target, width = _relocation_cases()[1]
+    seen = []
+
+    def recording(backend, *args):
+        out = _log_blur_sum(backend, *args)
+        seen.append(int(np.triu(out[3], 1).sum()))
+        return out
+
+    model_module._log_blur_sum = recording
+    try:
+        _relocate_sum(members, target, width, get_backend())
+    finally:
+        model_module._log_blur_sum = _log_blur_sum
+    assert seen and seen[0] > 100      # the narrow-kernel case does need it
+
+
+def test_model_building_paths_agree():
+    # Model(), Model.update and Model.set_locs go through the summed relocation; updating a model
+    # with more subjects gives the model of all of them (each subject is blurred once)
+    locs, bos = _brains(80, 12, 5, seed=5)
+    full = Model(bos, locs=locs)
+    for new_data in (bos[2:], Model(bos[2:], locs=locs)):
+        stepwise = Model(bos[:2], locs=locs)
+        stepwise.update(new_data)
+        assert stepwise.n_subs == full.n_subs == 5
+        assert np.array_equal(stepwise.get_locs().values, full.get_locs().values)
+        z1, z2 = full.get_model(z_transform=True), stepwise.get_model(z_transform=True)
+        assert np.abs(off_diag(z1) - off_diag(z2)).max() < 1e-9
+    moved = Model(full)
+    moved.set_locs(locs[:30])
+    direct = full.get_model()[np.ix_(*(2 * [_match_locs(full.get_locs().values, moved.get_locs().values)]))]
+    assert np.abs(off_diag(moved.get_model()) - off_diag(direct)).max() < 1e-12
+
+
+@pytest.mark.gpu
+@needs_gpu
+@pytest.mark.parametrize('case', range(4))
+def test_gpu_summed_relocation_matches_numpy(case):
+    from supereeg.model import _relocate_sum
+    name, members, target, width = _relocation_cases()[case]
+    gpu = _relocate_sum(members, target, width, get_backend(gpu=True))
+    ref = _reference(members, target, width)
+    assert np.array_equal(np.isfinite(gpu.den), np.isfinite(ref.den)), name
+    assert np.array_equal(gpu.den, gpu.den.T), name
+    assert np.abs(_z_values(gpu) - _z_values(ref)).max() < _tolerances()[0], name

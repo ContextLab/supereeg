@@ -607,7 +607,10 @@ class Model:
         The model and the new data are blurred to the union of their
         locations (with this model's rbf_width) and their numerators and
         denominators are summed, so every subject keeps its weight.  Masks
-        are combined with a logical and.
+        are combined with a logical and.  New Brain and Nifti data are blurred
+        once, straight to the union of locations, so updating a model built
+        from some subjects with the others gives the same model as building it
+        from all of them at those locations.
 
         Parameters
         ----------
@@ -621,15 +624,20 @@ class Model:
         model : supereeg.Model
             A new updated model object (only if inplace is False)
         """
+        from .load import load
         _check_stable(self)
         if isinstance(data, Model):
             m2 = data
+            target, _ = _unique_rows(np.vstack((self.locs.values, m2.locs.values)))
         else:
-            m2 = Model(data, rbf_width=self.rbf_width, gpu=self.gpu, backend=self.backend)
+            # build the new data's model at the final locations, so that it is blurred only once
+            items = [load(d) if isinstance(d, str) else d for d in (data if isinstance(data, (list, tuple)) else [data])]
+            items = [d if isinstance(d, (Model, Brain)) else Brain(d) for d in items]
+            target, _ = _unique_rows(np.vstack([self.locs.values] + [d.get_locs().values for d in items]))
+            m2 = Model(items, locs=target, rbf_width=self.rbf_width, gpu=self.gpu, backend=self.backend)
         _check_stable(m2)
 
         be = self._get_backend()
-        target, _ = _unique_rows(np.vstack((self.locs.values, m2.locs.values)))
         state = _relocate_sum([self._state(), m2._state()], target, self.rbf_width, be)
         meta = copy.deepcopy(m2.meta)
         meta.update(copy.deepcopy(self.meta))  # the first model's values are preferred
