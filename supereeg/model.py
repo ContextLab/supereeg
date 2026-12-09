@@ -1148,17 +1148,15 @@ def _relocate_sum(members, target, width, backend):
     backend computes (and takes the logarithm of) in one pass over the
     locations x locations matrix instead of one pass per member.
 
-    Two kinds of entries are computed member by member, as _relocate does:
-    entries between two locations that some member has (each member's own
-    entries are copied rather than blurred; they all lie in the block of target
-    locations that some member has), and the few entries whose summed
-    denominator is too small for linear-space arithmetic (redone in log space).
-    Members that need no blurring are added as they are.
+    Each member's entries between two of its own locations are copied rather
+    than blurred, so those small blocks are computed member by member (in
+    float64 on the CPU).  Entries whose summed denominator is too small for
+    linear-space arithmetic are redone in log space, and members that need no
+    blurring are added as they are.
     """
     members = list(members)
     n = target.shape[0]
-    blurred, plain, parts = [], [], []
-    have = np.zeros(n, dtype=bool)
+    blurred, plain, parts, olds = [], [], [], []
     for m in members:
         idx = _match_locs(m.locs, target)
         if m.locs.shape[0] > 1 and np.any(idx < 0):
@@ -1166,12 +1164,10 @@ def _relocate_sum(members, target, width, backend):
             if np.any(np.isfinite(sources[2])):
                 blurred.append(m)
                 parts.append(sources)
-                have |= idx >= 0
+                olds.append(idx)
                 continue
         plain.append(m)
-    have_idx = np.flatnonzero(have)
-    if not blurred or have_idx.size == n:
-        # nothing to blur, or nothing outside the block of copied entries
+    if not blurred:
         return _sum_states(_relocate(m, target, width, backend) for m in members)
 
     # weights and matrices of every blurred member, scaled as in _blur_corrmat; the
@@ -1195,31 +1191,53 @@ def _relocate_sum(members, target, width, backend):
     del scaled
     pos, neg, den, bad = _log_blur_sum(backend, weights, mats, shift)
     del weights, mats
-    for M in (pos, neg, den):
-        np.fill_diagonal(M, -np.inf)  # a new location's entry with itself holds nothing
+    out = (pos, neg, den)
 
-    # entries that the linear-space products cannot resolve are redone in log space (the
-    # block of copied entries is recomputed below); upper triangle, then mirrored
+    # entries that the linear-space products cannot resolve are redone in log space
+    # (upper triangle, then mirrored); a location's entry with itself is set below
     bad = np.triu(bad, 1)
-    bad[np.ix_(have_idx, have_idx)] = False
     for x in np.flatnonzero(bad.any(axis=1)):
         cols = np.flatnonzero(bad[x])
         acc = [np.full(cols.size, -np.inf) for _ in range(3)]
         for sources, lw in zip(parts, log_weights):
             for a, e in zip(acc, _blur_rows_exact(sources, lw[x], lw[cols])):
                 np.logaddexp(a, e, out=a)
-        for M, a in zip((pos, neg, den), acc):
+        for M, a in zip(out, acc):
             M[x, cols] = a
             M[cols, x] = a
+    del bad
+    for M in out:
+        np.fill_diagonal(M, -np.inf)
 
-    # the block of locations that some member has, member by member
-    sub = _sum_states(_relocate(m, target[have_idx], width, backend) for m in blurred)
-    block = np.ix_(have_idx, have_idx)
-    pos[block], neg[block], den[block] = sub.pos, sub.neg, sub.den
+    # every member's own entries are copied rather than blurred.  Each member's block (its
+    # locations x its locations) is computed directly as the sum over members of their term
+    # there: the member's own entry where it has both locations (a location's entry with
+    # itself is only ever copied), its blurred entry elsewhere.  In float64, on the CPU.
+    numpy_backend = get_backend()
+    exact_parts = [(m.pos, m.neg, m.den) for m in blurred]
     mask = None
-    if sub.mask is not None:
-        mask = np.ones((n, n), dtype=bool)
-        mask[block] = sub.mask
+    for m, idx in zip(blurred, olds):
+        old = np.flatnonzero(idx >= 0)
+        if old.size == 0:
+            continue
+        acc = [np.full((old.size, old.size), -np.inf) for _ in range(3)]
+        for m2, idx2, lw2, exact in zip(blurred, olds, log_weights, exact_parts):
+            terms = _blur_corrmat(m2.pos, m2.neg, m2.den, lw2[old], lw2[old], backend=numpy_backend,
+                                  mask=m2.mask, skip=np.arange(old.size))
+            has = np.flatnonzero(idx2[old] >= 0)
+            for a, t, e in zip(acc, terms, exact):
+                np.fill_diagonal(t, -np.inf)
+                t[np.ix_(has, has)] = e[np.ix_(idx2[old][has], idx2[old][has])]
+                np.logaddexp(a, t, out=a)
+        dst = np.ix_(old, old)
+        upper = np.triu_indices(old.size, 1)
+        for M, a in zip(out, acc):
+            a[upper[::-1]] = a[upper]  # exactly symmetric
+            M[dst] = a
+        if m.mask is not None:
+            if mask is None:
+                mask = np.ones((n, n), dtype=bool)
+            mask[dst] &= m.mask[np.ix_(idx[old], idx[old])]
     state = _State(pos, neg, den, target, sum(m.n_subs for m in blurred), mask)
     return _sum_states([state] + [_relocate(m, target, width, backend) for m in plain])
 
