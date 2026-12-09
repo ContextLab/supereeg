@@ -12,8 +12,9 @@ matplotlib.use('Agg')
 # builds the documentation, nilearn then warns that no window can be opened: keep that out of the pages.
 warnings.filterwarnings('ignore', message="You are using the 'agg' matplotlib backend")
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath('..'))
-sys.path.insert(0, os.path.abspath('.'))  # gallery_order.py
+sys.path.insert(0, os.path.abspath('.'))  # gallery_order.py, make_example_notebooks.py
 
 project = 'supereeg'
 author = 'Contextual Dynamics Laboratory'
@@ -89,5 +90,25 @@ def _skip_foreign_members(app, what, name, obj, skip, options):
     return None
 
 
+def _colab_badge(app, docname, source):
+    # Each example's notebook is committed (examples/notebooks, written by
+    # docs/make_example_notebooks.py) so that Colab can open it: put a badge under the page title.
+    prefix = sphinx_gallery_conf['gallery_dirs'] + '/'
+    name = docname[len(prefix):]
+    if not docname.startswith(prefix) or not os.path.exists(os.path.join(_HERE, '..', 'examples', 'notebooks', f'{name}.ipynb')):
+        return
+    from make_example_notebooks import colab_url
+
+    badge = (f'.. image:: https://colab.research.google.com/assets/colab-badge.svg\n'
+             f'   :target: {colab_url(name)}\n   :alt: Open In Colab\n\n')
+    # the title is the first line of '=' after the sphinx-gallery label, then the title, then another
+    lines = source[0].split('\n')
+    label = lines.index(f'.. _sphx_glr_{prefix.replace("/", "_")}{name}.py:')
+    over = next(i for i in range(label + 1, len(lines)) if set(lines[i].strip()) == {'='})
+    lines.insert(over + 3, '\n' + badge)
+    source[0] = '\n'.join(lines)
+
+
 def setup(app):
     app.connect('autodoc-skip-member', _skip_foreign_members)
+    app.connect('source-read', _colab_badge)

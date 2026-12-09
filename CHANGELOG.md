@@ -162,3 +162,6 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   documentation is built; the example gallery follows the order loading,
   brain objects, locations, models, prediction, nifti images, simulation.
 - The API reference covers everything in `supereeg.__all__`.
+- Every tutorial and gallery example has an "Open in Colab" badge.  The
+  notebooks of the examples are in `examples/notebooks`, written from the
+  example scripts by `docs/make_example_notebooks.py`.
