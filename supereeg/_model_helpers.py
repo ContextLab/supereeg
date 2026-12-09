@@ -526,7 +526,7 @@ def _gp_weights(Kaa, Kba):
     return weights, post_var
 
 
-def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_inds=None):
+def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_inds=None, method='strict'):
     """
     Reconstruct activity at the locations of a model that already contains
     the locations of the brain object (see Model.predict for the general case).
@@ -549,6 +549,9 @@ def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_i
         Indices (into the model locations that are not in the brain object) of
         the locations to return
 
+    method : 'strict' or 'blur'
+        See Model.get_predictor
+
     Returns
     -------
     results : ndarray
@@ -557,7 +560,7 @@ def _timeseries_recon(bo, mo, chunk_size=25000, preprocess='zscore', recon_loc_i
         z-scored within session.
     """
     data = _preprocess_data(bo, preprocess)
-    predictor = mo.get_predictor(bo.get_locs(), recon_locs=mo.get_locs())
+    predictor = mo.get_predictor(bo.get_locs(), recon_locs=mo.get_locs(), method=method)
     if recon_loc_inds is not None:
         predictor = predictor.subset(_recon_columns(predictor, recon_loc_inds))
     out = predictor.predict(data, chunk_size=chunk_size)

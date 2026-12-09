@@ -146,6 +146,21 @@ def blurred_K(mo, extra_locs):
     return ref.get_model(), ref.get_locs().values
 
 
+def nearest_valid_K(K):
+    """Nearest valid correlation matrix: negative eigenvalues set to zero, then a unit diagonal."""
+    w, V = np.linalg.eigh(K)
+    if w.min() >= 0:
+        return K
+    P = (V * np.clip(w, 0, None)) @ V.T
+    return P / np.sqrt(np.outer(np.diag(P), np.diag(P)))
+
+
+def predict_K(mo, extra_locs, method):
+    """The correlation matrix predict reconstructs from, with method 'strict' or 'blur', and its locations."""
+    K, all_locs = blurred_K(mo, extra_locs)
+    return (nearest_valid_K(K) if method == 'strict' else K), all_locs
+
+
 ###################################
 # building models
 ###################################
@@ -821,8 +836,9 @@ def test_exact_reconstruction_of_rank_deficient_data():
     assert np.abs(unscaled.get_data().values - zs(X[:, order])).max() < 1e-10
 
 
+@pytest.mark.parametrize('method', ['strict', 'blur'])
 @pytest.mark.parametrize('config', ['subset', 'partial', 'disjoint', 'identical'])
-def test_predict_equals_gp_formula(config):
+def test_predict_equals_gp_formula(config, method):
     rng = np.random.default_rng(3)
     mo = Model([make_brain(s, LOCS, noise=1.0) for s in range(3)])
     new = rng.uniform(-60, 60, (5, 3)).round(1)
@@ -833,15 +849,17 @@ def test_predict_equals_gp_formula(config):
     snapshot = (mo.numerator.copy(), mo.denominator.copy(), mo.get_locs().copy(), mo.n_locs, mo.n_subs,
                 dict(mo.meta))
 
-    recon, std = mo.predict(bo, return_std=True)
-    raw, raw_std = mo.predict(bo, zscore_output=False, return_std=True)
+    recon, std = mo.predict(bo, return_std=True, method=method)
+    raw, raw_std = mo.predict(bo, zscore_output=False, return_std=True, method=method)
+    if method == 'strict':
+        assert np.array_equal(mo.predict(bo).get_data().values, recon.get_data().values)  # the default
 
     # predict leaves the model untouched
     assert np.array_equal(mo.numerator, snapshot[0]) and np.array_equal(mo.denominator, snapshot[1])
     assert mo.get_locs().equals(snapshot[2]) and mo.n_locs == snapshot[3] == 12
     assert mo.n_subs == snapshot[4] and mo.meta == snapshot[5]
 
-    K, all_locs = blurred_K(mo, bo_locs)
+    K, all_locs = predict_K(mo, bo_locs, method)
     a = _match_locs(all_locs, bo_locs)
     b = np.setdiff1d(np.arange(len(all_locs)), a)
     assert np.array_equal(recon.get_locs().values, all_locs)
@@ -869,7 +887,10 @@ def test_predict_equals_gp_formula(config):
     post_var = 1 - np.einsum('ij,ij->i', K[np.ix_(b, a)] @ np.linalg.pinv(K[np.ix_(a, a)]), K[np.ix_(b, a)])
     assert isinstance(raw_std, pd.Series) and len(raw_std) == len(all_locs)
     assert np.all(raw_std.values[a] == 0)
-    if len(b) and (post_var.min() < -1e-8 or post_var.max() > 1 + 1e-8):
+    if method == 'strict':
+        # K is already valid, so the variances are in [0, 1]
+        assert len(b) == 0 or (post_var.min() > -1e-8 and post_var.max() < 1 + 1e-8)
+    elif len(b) and (post_var.min() < -1e-8 or post_var.max() > 1 + 1e-8):
         # the blurred model is not a valid correlation matrix: the variances come from the
         # nearest valid one (negative eigenvalues set to zero, unit diagonal), observed first
         order = np.concatenate((a, b))
@@ -880,7 +901,7 @@ def test_predict_equals_gp_formula(config):
         na = len(a)
         post_var = 1 - np.einsum('ij,ij->i', P[na:, :na] @ np.linalg.pinv(P[:na, :na], hermitian=True), P[na:, :na])
         assert config == 'disjoint'
-    assert np.allclose(raw_std.values[b], np.sqrt(post_var), atol=1e-7)
+    assert np.allclose(raw_std.values[b], np.sqrt(np.clip(post_var, 0, 1)), atol=1e-7)
     assert np.allclose(std.values[b], raw_std.values[b] / expected_raw[:, b].std(axis=0), rtol=1e-8)
     assert np.all(std.values[a] == 0)
     if config == 'identical':
@@ -958,7 +979,8 @@ def test_predict_recon_loc_inds():
         mo.predict(bo, recon_loc_inds=[8])
 
 
-def test_predict_at_arbitrary_coordinates():
+@pytest.mark.parametrize('method', ['strict', 'blur'])
+def test_predict_at_arbitrary_coordinates(method):
     mo = Model([make_brain(s, LOCS) for s in range(3)])
     obs_locs = LOCS[[0, 3, 5, 8, 10]]
     X = make_data(21, 250, 5, rank=3)
@@ -969,13 +991,13 @@ def test_predict_at_arbitrary_coordinates():
                        LOCS[3],                  # observed
                        LOCS[1]])                 # in the model, not observed
     before = (mo.numerator.copy(), mo.get_locs().copy())
-    recon, std = mo.predict(bo, recon_locs=wanted, zscore_output=False, return_std=True)
+    recon, std = mo.predict(bo, recon_locs=wanted, zscore_output=False, return_std=True, method=method)
     assert np.array_equal(mo.numerator, before[0]) and mo.get_locs().equals(before[1])
     assert np.array_equal(recon.get_locs().values, wanted)
     assert recon.get_data().shape == (250, 5)
     assert recon.label == ['reconstructed', 'reconstructed', 'reconstructed', 'observed', 'reconstructed']
 
-    K, all_locs = blurred_K(mo, wanted)
+    K, all_locs = predict_K(mo, wanted, method)
     a = _match_locs(all_locs, obs_locs)
     b = _match_locs(all_locs, wanted)
     Yz = zs(X)
@@ -987,14 +1009,63 @@ def test_predict_at_arbitrary_coordinates():
 
     # a DataFrame works too, and recon_loc_inds indexes the reconstructed locations of recon_locs
     frame = pd.DataFrame(wanted, columns=['x', 'y', 'z'])
-    picked = mo.predict(bo, recon_locs=frame, recon_loc_inds=[3, 0], zscore_output=False)
+    picked = mo.predict(bo, recon_locs=frame, recon_loc_inds=[3, 0], zscore_output=False, method=method)
     assert np.array_equal(picked.get_locs().values, wanted[[4, 0]])
     assert np.allclose(picked.get_data().values, expected[:, [4, 0]], atol=1e-8)
 
     # default z-scoring only touches reconstructed columns
-    zrecon = mo.predict(bo, recon_locs=wanted)
+    zrecon = mo.predict(bo, recon_locs=wanted, method=method)
     assert np.allclose(zrecon.get_data().values[:, rec], zs(expected[:, rec]), atol=1e-8)
     assert np.allclose(zrecon.get_data().values[:, 3], Yz[:, 1], atol=1e-12)
+
+
+def test_strict_and_blur_agree_for_a_valid_model():
+    # a model of one brain at its own locations is a sample correlation matrix, so it is valid
+    mo = Model(make_brain(0, LOCS))
+    assert np.linalg.eigvalsh(mo.get_model()).min() > -1e-12
+    bo = make_brain(4, LOCS[[0, 2, 5, 7, 9]])
+    strict, s_std = mo.predict(bo, return_std=True)
+    blur, b_std = mo.predict(bo, return_std=True, method='blur')
+    assert np.allclose(strict.get_data().values, blur.get_data().values, atol=1e-12)
+    assert np.allclose(s_std.values, b_std.values, atol=1e-12)
+    with pytest.raises(ValueError):
+        mo.predict(bo, method='nearest')
+    with pytest.raises(ValueError):
+        mo.get_predictor(bo, method=None)
+
+
+def test_strict_reconstructs_simulated_patients_better_than_blur():
+    # patients drawn from one known correlation structure: a model of 6 of them is blurred
+    # (not a valid correlation matrix); each electrode of 3 new patients is reconstructed
+    # from their other electrodes
+    locs = se.simulate_locations(60, set_random_seed=11)
+    train = [se.simulate_model_bos(n_samples=500, sample_rate=100, locs=locs, sample_locs=15,
+                                   cov='toeplitz', set_random_seed=s) for s in range(6)]
+    test = [se.simulate_model_bos(n_samples=500, sample_rate=100, locs=locs, sample_locs=15,
+                                  cov='toeplitz', set_random_seed=100 + s) for s in range(3)]
+    mo = Model(train, locs=locs)
+    assert np.linalg.eigvalsh(mo.get_model()).min() < -0.1
+    r = {'strict': [], 'blur': []}
+    for bo in test:
+        L, Y = bo.get_locs().values, bo.get_data().values
+        for i in range(len(L)):
+            keep = np.delete(np.arange(len(L)), i)
+            sub = se.Brain(data=Y[:, keep], locs=L[keep], sample_rate=100)
+            for method in r:
+                rec = mo.predict(sub, recon_locs=L[[i]], method=method).get_data().values[:, 0]
+                r[method].append(np.corrcoef(rec, Y[:, i])[0, 1])
+    strict, blur = np.array(r['strict']), np.array(r['blur'])
+    assert strict.mean() > 0.85 and strict.mean() > blur.mean() + 0.2, (strict.mean(), blur.mean())
+    assert (strict > blur).mean() > 0.9
+
+
+def test_timeseries_recon_passes_the_method_on():
+    mo = Model([make_brain(s, LOCS[:8], noise=1.0) for s in range(3)])
+    mo.set_locs(LOCS, force_include_bo_locs=True)
+    bo = make_brain(5, LOCS[[0, 3, 6]])
+    for method in ('strict', 'blur'):
+        expected = mo.predict(bo, recon_locs=mo.get_locs(), method=method).get_data().values
+        assert np.allclose(_timeseries_recon(bo, mo, method=method), expected, atol=1e-10)
 
 
 def test_posterior_std_matches_empirical_residual():

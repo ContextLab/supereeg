@@ -389,17 +389,18 @@ class Model:
     # reconstruction
     ###################################
 
-    def get_predictor(self, locs, recon_locs=None, std=True):
+    def get_predictor(self, locs, recon_locs=None, std=True, method='strict'):
         """
         Build the linear map that reconstructs activity from recordings at a
         fixed set of locations.
 
         Reconstruction is the Gaussian process conditional mean
         K_ba pinv(K_aa) y, where a are the observed and b the reconstructed
-        locations and K is this model's correlation matrix (blurred to any
-        location it does not contain).  The weights K_ba pinv(K_aa) depend
-        only on the locations, so they can be computed once and applied to
-        each new sample, for example in real time.  The model is not changed.
+        locations and K is a correlation matrix over the model's locations,
+        the observed locations and the reconstructed ones (see ``method``).
+        The weights K_ba pinv(K_aa) depend only on the locations, so they can
+        be computed once and applied to each new sample, for example in real
+        time.  The model is not changed.
 
         Parameters
         ----------
@@ -412,6 +413,25 @@ class Model:
             MNI coordinates (x, y, z) of the locations to reconstruct.
             Default: all of the model's locations together with the observed
             locations, sorted.
+
+        std : bool
+            If True (default), compute the posterior standard deviations.
+
+        method : 'strict' or 'blur'
+            How K is made from the model.  Both start from the model's
+            correlations, blurred to any location that the model does not
+            contain.  A blurred model is in general not a valid (positive
+            semidefinite) correlation matrix.
+
+            'strict' (default): K is the nearest valid correlation matrix to
+            the blurred correlations among all of the model's locations, the
+            observed locations and the reconstructed locations: their
+            negative eigenvalues are set to zero and the result is rescaled
+            to a unit diagonal.  If the blurred matrix is already valid it is
+            used unchanged.  This costs an eigendecomposition of that matrix.
+
+            'blur': K is the blurred correlations as they are (the rule of
+            supereeg 0.2 and earlier).
 
         Returns
         -------
@@ -426,18 +446,18 @@ class Model:
 
         Notes
         -----
-        A model that is blurred out to new locations is in general not a
-        valid (positive semidefinite) correlation matrix, and
-        1 - diag(K_ba pinv(K_aa) K_ab) can then fall outside [0, 1].  When
-        that happens the standard deviations are computed from the nearest
-        valid correlation matrix instead: the correlations among the
-        observed locations, the model's locations and the reconstructed
-        locations, with negative eigenvalues set to zero and rescaled to a
-        unit diagonal.  The weights are not affected.
-        This costs an eigendecomposition of that matrix; pass ``std=False``
-        to skip it (``predictor.std`` is then NaN at the reconstructed
-        locations).
+        With an invalid K, the posterior variances
+        1 - diag(K_ba pinv(K_aa) K_ab) can fall outside [0, 1], and the
+        weights pinv(K_aa) can be dominated by the directions of K_aa's
+        negative eigenvalues.  With method='strict' neither happens.  With
+        method='blur' the standard deviations are still computed from the
+        nearest valid correlation matrix whenever a variance falls outside
+        [0, 1] (the weights are not affected); pass ``std=False`` to skip
+        that eigendecomposition (``predictor.std`` is then NaN at the
+        reconstructed locations).
         """
+        if method not in ('strict', 'blur'):
+            raise ValueError("method must be 'strict' or 'blur', not %r" % (method,))
         obs = _locs_frame(locs)
         if obs.duplicated().any():
             raise ValueError('observed locations must be unique')
@@ -457,7 +477,13 @@ class Model:
 
         weights = np.zeros((out.shape[0], obs.shape[0]))
         var = np.zeros(out.shape[0])
-        if np.any(~observed):
+        if np.any(~observed) and method == 'strict':
+            everything = np.arange(needed.shape[0])
+            K = _nearest_correlation(_corr_block(state, everything, everything))
+            weights[~observed], var[~observed] = _gp_weights(K[np.ix_(a, a)], K[np.ix_(b[~observed], a)])
+            if not std:
+                var[~observed] = np.nan
+        elif np.any(~observed):
             Kaa = _corr_block(state, a, a)
             Kba = _corr_block(state, b[~observed], a)
             weights[~observed], var[~observed] = _gp_weights(Kaa, Kba)
@@ -478,7 +504,7 @@ class Model:
 
     def predict(self, bo, nearest_neighbor=False, match_threshold='auto',
                 force_update=False, force_include_bo_locs=True, preprocess='zscore', recon_loc_inds=None,
-                recon_locs=None, zscore_output=True, return_std=False):
+                recon_locs=None, zscore_output=True, return_std=False, method='strict'):
         """
         Takes a brain object and a 'full' covariance model, fills in all
         electrode timeseries for all missing locations and returns the new brain
@@ -486,8 +512,9 @@ class Model:
 
         Each sample y of z-scored recordings at the observed locations a is
         mapped to the Gaussian process conditional mean K_ba pinv(K_aa) y at
-        the other locations b, where K is the model's correlation matrix,
-        blurred to any location the model does not contain.
+        the other locations b, where K is a correlation matrix made from the
+        model, blurred to any location the model does not contain (see
+        ``method`` and Model.get_predictor).
 
         Parameters
         ----------
@@ -534,6 +561,13 @@ class Model:
         return_std : bool
             If True, also return the posterior standard deviation of each
             returned location (default: False).
+        method : 'strict' or 'blur'
+            'strict' (default): reconstruct from the nearest valid
+            (positive semidefinite) correlation matrix to the blurred model,
+            over the model's, the observed and the reconstructed locations.
+            'blur': reconstruct from the blurred model as it is, which need
+            not be a valid correlation matrix (the rule of supereeg 0.2 and
+            earlier).  See Model.get_predictor.
 
         Returns
         -------
@@ -577,7 +611,7 @@ class Model:
 
         if recon_locs is None and not force_include_bo_locs:
             recon_locs = mo.locs
-        predictor = mo.get_predictor(obs_locs, recon_locs=recon_locs, std=return_std)
+        predictor = mo.get_predictor(obs_locs, recon_locs=recon_locs, std=return_std, method=method)
         if recon_loc_inds is not None:
             predictor = predictor.subset(_recon_columns(predictor, recon_loc_inds))
 
@@ -973,14 +1007,42 @@ def _psd_posterior_variance(K, n_observed):
         to zero and rescaled to a unit diagonal; one value per reconstructed
         location, in [0, 1]
     """
+    P = _nearest_correlation(K)
+    _, var = _gp_weights(P[:n_observed, :n_observed], P[n_observed:, :n_observed])
+    return np.clip(var, 0, 1)
+
+
+def _nearest_correlation(K):
+    """
+    Nearest valid (positive semidefinite, unit diagonal) correlation matrix
+
+    Parameters
+    ----------
+    K : ndarray
+        Symmetric matrix with a unit diagonal, not necessarily positive
+        semidefinite
+
+    Returns
+    -------
+    P : ndarray
+        K itself (symmetrized, as float64) if none of its eigenvalues is
+        negative; otherwise K with its negative eigenvalues set to zero,
+        rescaled to a unit diagonal.  A row of zeros (a location with no
+        correlation information) keeps a unit diagonal entry.
+    """
     K = np.asarray(K, dtype=np.float64)
-    w, V = np.linalg.eigh((K + K.T) / 2)
+    K = (K + K.T) / 2
+    if K.shape[0] == 0:
+        return K
+    w, V = np.linalg.eigh(K)
+    if w.min() >= 0:
+        return K
     P = (V * np.clip(w, 0, None)) @ V.T
     d = np.sqrt(np.clip(np.diag(P), 0, None))
     d[d == 0] = 1
     P = P / np.outer(d, d)
-    _, var = _gp_weights(P[:n_observed, :n_observed], P[n_observed:, :n_observed])
-    return np.clip(var, 0, 1)
+    np.fill_diagonal(P, 1)
+    return (P + P.T) / 2
 
 
 def _check_stable(mo):

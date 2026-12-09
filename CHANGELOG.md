@@ -21,6 +21,20 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   longer changes either operand, and returns a new model whose `meta['stable']`
   is `False`.  Combining an unstable model with more data raises
   `supereeg.UnstableModelError` (a subclass of `AssertionError`).
+- **Reconstruction uses a valid correlation matrix.**  A blurred model is in
+  general not a valid (positive semidefinite) correlation matrix, and
+  reconstructing from it directly lets the directions of its negative
+  eigenvalues dominate the weights.  `Model.predict` and `Model.get_predictor`
+  now reconstruct from the nearest valid correlation matrix (negative
+  eigenvalues set to zero, unit diagonal) over the model's, the observed and
+  the reconstructed locations: `method='strict'`, the default.  When the
+  blurred matrix is already valid nothing changes.  `method='blur'`
+  reconstructs from the blurred matrix as 0.2.x did.  On simulated patients
+  (`tests/test_model_values.py::test_strict_reconstructs_simulated_patients_better_than_blur`),
+  held-out electrodes were recovered with a mean correlation of about 0.9
+  with `'strict'` and about 0.57 with `'blur'`.  `'strict'` costs an
+  eigendecomposition per predictor (about 0.6 s for 2,000 locations and 7 s
+  for 4,000 on a laptop).
 - **`Model.predict` does not modify the model**, also with `force_update=True`
   (a copy is updated).
 - **`rbf_width`.**  The model's `rbf_width` is used wherever the model is
@@ -91,8 +105,9 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   reconstruct at chosen locations, return the conditional mean without
   z-scoring it, and return posterior standard deviations.  `predict` also
   accepts Nifti and Model objects.  The standard deviations lie between 0
-  and 1 (in units of the z-scored data); when the blurred model is not a
-  valid correlation matrix they are computed from the nearest valid one.
+  and 1 (in units of the z-scored data); with `method='blur'` they are
+  computed from the nearest valid correlation matrix whenever the blurred
+  model would give a variance outside [0, 1].
 - `Model.copy`, and `loc in model` / `loc in brain` / `loc in location`.
 - Optional dependencies (extras `gpu`, `hypertools`, `brain3d`) are installed
   the first time a feature needs them; `supereeg.set_autoinstall(False)` or
