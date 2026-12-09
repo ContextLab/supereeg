@@ -15,8 +15,9 @@ in space and in time.
 # load
 import supereeg as se
 
-#  initialize a nifti object with a brain object or model object
-bo_nii = se.load('example_data', return_type='nii')
+#  initialize a nifti object with a brain object or model object; a 6 mm grid keeps the image small
+#  (at the default resolution the 5,000 samples of the example data take about 10 GB)
+bo_nii = se.load('example_data', return_type='nii', vox_size=6)
 print(bo_nii.shape)
 
 # or you can slice first 5 time points
