@@ -42,9 +42,10 @@ elapsed = time.perf_counter() - start
 print('time per sample (ms):', 1000 * elapsed / n_stream)
 
 # this gives the same values as reconstructing everything at once with predict
-# (zscore_output=False returns the reconstruction without z-scoring it again)
+# (zscore_output=False returns the reconstruction without z-scoring it again),
+# up to floating-point precision: an Apple GPU computes in single precision, hence a tolerance of 1e-4
 bo_r = model.predict(bo, zscore_output=False)
-assert np.allclose(stream, bo_r.get_data().values[:n_stream])
+assert np.allclose(stream, bo_r.get_data().values[:n_stream], atol=1e-4)
 
 # the output locations and their labels
 print(predictor.recon_locs.head())
