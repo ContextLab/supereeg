@@ -8,7 +8,7 @@ Some features need packages that are not installed with supereeg: torch (GPU
 acceleration; the ``gpu`` extra) and hypertools (plotting more than 10000
 locations; the ``hypertools`` extra).  They are installed the first time a
 feature needs them.  This example shows how to switch that on-demand
-installation off and on.
+installation off and on, and ends with a plot that needs none of them.
 
 """
 
@@ -38,3 +38,8 @@ with se.set_autoinstall(False):
         print('torch is installed: version', torch.__version__)
     except ImportError as e:
         print(e)
+
+# plot_locs draws up to 10000 locations with nilearn, which is always installed; above that it
+# uses hypertools, which is installed the first time it is needed
+bo = se.load('example_data')
+bo.plot_locs()
