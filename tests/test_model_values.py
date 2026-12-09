@@ -793,7 +793,9 @@ def test_gpu_and_backend_settings_are_inherited():
     assert mo.copy().backend == 'numpy'
     assert mo.get_slice([0, 1]).backend == 'numpy'
     assert (mo + mo).backend == 'numpy'
-    assert Model(make_brain(0, LOCS[:5])).gpu is False
+    assert Model(make_brain(0, LOCS[:5])).gpu is None        # the default: a GPU if one is available
+    assert Model(make_brain(0, LOCS[:5]), gpu=False).gpu is False
+    assert Model(Model(make_brain(0, LOCS[:5]), gpu=False)).gpu is False
     with pytest.raises(ValueError):
         Model(mo, backend='cupy')
 

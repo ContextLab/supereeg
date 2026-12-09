@@ -126,7 +126,6 @@ def test_torch_float64_device_matches_numpy_closely():
     assert np.allclose(be.matmul(z, z), z @ z, atol=1e-10)
 
 
-@pytest.mark.optional
 def test_default_uses_an_installed_gpu(monkeypatch):
     import importlib.util
     from supereeg._backend import gpu_by_default, _installed_torch_device
@@ -158,6 +157,7 @@ def test_default_uses_an_installed_gpu(monkeypatch):
     assert Model(Model(bos[0], gpu=True) if DEVICE else mo, gpu=False).gpu is False
 
 
+@pytest.mark.optional
 def test_unavailable_device_is_an_error_or_a_warning():
     from supereeg._lazy import ensure_torch
     torch = ensure_torch()
