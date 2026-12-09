@@ -53,31 +53,7 @@ NVIDIA GPUs (CUDA) and Apple silicon GPUs (MPS) are supported, through [PyTorch]
 
 On an Apple silicon laptop, a 3,000-location model took 0.37 s with numpy and 0.17 s on the GPU (MPS).  Results agree between backends to about 1e-14 on CUDA (float64) and 1e-5 on MPS (float32).
 
-To enable GPU acceleration for building models, pass `gpu=True` to `se.Model`.  PyTorch is installed the first time it is needed (or install it yourself with `pip install "supereeg[gpu]"`).  If no GPU is available, a warning is given and the CPU is used.
-
-<h3>One time setup</h3>
-
-1. Install Docker on your computer using the appropriate guide below:
-    - [OSX](https://docs.docker.com/desktop/setup/install/mac-install/)
-    - [Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
-    - [Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
-    - [Debian](https://docs.docker.com/engine/install/debian/)
-2. Launch Docker and adjust the preferences to allocate sufficient resources (e.g. > 4GB RAM)
-3. Build the docker image: download (or clone) this repository, open a terminal in its top folder, and enter `docker build -f docker/Dockerfile -t supereeg .`
-4. Use the image to create a new container
-    - The command below will create a new container that will map your computer's `Desktop` to `/mnt` within the container, so that location is shared between your host OS and the container. Feel free to change `Desktop` to whatever folder you prefer to share instead, but make sure to provide the full path. The command will also share port `8888` with your host computer so any jupyter notebooks launched from *within* the container will be accessible at `localhost:8888` in your web browser
-    - `docker run -it -p 8888:8888 --name supereeg -v ~/Desktop:/mnt supereeg`
-    - You should now see the `root@` prefix in your terminal, if so you've successfully created a container and are running a shell from *inside*!
-5. To launch Jupyter: `jupyter notebook --no-browser --ip=0.0.0.0 --allow-root`
-6. (Optional) Connect Docker to [PyCharm](https://www.jetbrains.com/help/pycharm/using-docker-as-a-remote-interpreter.html) or another IDE
-
-
-<h3>Using the container after setup</h3>
-
-1. You can always fire up the container by typing the following into a terminal
-    - `docker start supereeg && docker attach supereeg`
-    - When you see the `root@` prefix, letting you know you're inside the container
-2. Close a running container with `ctrl + d` from the same terminal you used to launch the container, or `docker stop supereeg` from any other terminal
+If PyTorch is installed and finds a GPU, models use it by default.  To install PyTorch, run `pip install "supereeg[gpu]"`, or pass `gpu=True` to `se.Model` (PyTorch is then installed the first time it is needed; if no GPU is available, a warning is given and the CPU is used).  To keep everything on the CPU, pass `gpu=False`, or set the environment variable `SUPEREEG_GPU=0`.  The Apple silicon GPU computes in single precision, so its results differ from the CPU's by about 1e-4.
 
 <h2>Requirements</h2>
 

@@ -8,6 +8,11 @@ import pytest
 
 import supereeg as se
 
+# The tests compare values with numpy at float64 precision, so they run on the CPU.  A model's
+# default (gpu=None) would otherwise use an installed GPU, and the Apple (MPS) GPU computes in
+# float32.  The GPU tests ask for the GPU explicitly; tests of the default unset this variable.
+os.environ['SUPEREEG_GPU'] = '0'
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 
 LOCS = np.array([[-61., -77., -3.],

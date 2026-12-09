@@ -59,7 +59,14 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
 - **File format.**  `.bo`, `.mo` and `.locs` files are HDF5 files written with
   h5py (deepdish is no longer used).  Files written by earlier versions,
   including the example data, can still be read.
-- **GPU backend.**  `gpu=True` uses torch (CUDA or Apple MPS) instead of CuPy.
+- **GPU by default.**  Models use a GPU when one is available: the default
+  `gpu=None` uses the best GPU (CUDA, then Apple MPS) if torch is installed
+  and sees one, and numpy otherwise, without installing torch or warning.
+  `gpu=False`, or the environment variable `SUPEREEG_GPU=0`, keeps
+  everything on the CPU.  The MPS device computes in float32, so on Apple
+  silicon results differ from the CPU's by about 1e-4 (Fisher z).
+  `gpu=True` installs torch if needed, as before.
+- **GPU backend.**  The GPU backend uses torch (CUDA or Apple MPS) instead of CuPy.
   Building a model sums the blurred correlation matrices of every subject
   with one set of matrix products, followed by one pass of logarithms over
   the locations x locations matrix (on the GPU when there is one), instead
@@ -143,6 +150,7 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
 - Names that leaked into the `supereeg` namespace through
   `from .simulate import *` (`np`, `pd`, `scipy`, `datasets`, ...).  The
   public API is `supereeg.__all__`.
+- The Dockerfile (`docker/`); install with pip instead.
 - `setup.py`, `requirements.txt` and the Travis configuration (replaced by
   `pyproject.toml` and a GitHub Actions workflow).
 - Eight analysis scripts in `examples/` that were not examples of the toolbox,

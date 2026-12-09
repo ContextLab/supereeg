@@ -7,8 +7,12 @@ over every subject at once, followed by element-wise logarithms over the whole
 locations x locations matrix), and the product of the reconstruction weights
 with the recorded data.  Both can run on
 
-- ``numpy`` (the default; float64, BLAS on the CPU), or
+- ``numpy`` (float64, BLAS on the CPU), or
 - ``torch`` on a GPU: ``'cuda'`` (float64) or ``'mps'`` (Apple silicon).
+
+By default (``gpu=None``) a model uses the best GPU when torch is installed
+and sees one, and numpy otherwise.  Setting the environment variable
+``SUPEREEG_GPU=0`` makes the default numpy.
 
 The Metal (``'mps'``) device has no float64, so products there are computed
 in float32 and converted back to float64.  Blurred model entries then agree
@@ -18,9 +22,12 @@ quantities that need more precision than that (log-space fallbacks for
 far-away locations, the eigendecomposition behind the reconstruction
 weights) are always computed in float64 on the CPU.
 
-torch is optional.  It is obtained through :func:`supereeg._lazy.ensure_torch`
-the first time a torch backend is requested and is never imported otherwise.
+torch is optional.  The default only uses torch if it is already installed;
+it is obtained through :func:`supereeg._lazy.ensure_torch` (installed if
+needed) when ``gpu=True`` or a torch backend is requested.
 """
+import importlib.util
+import os
 import warnings
 import numpy as np
 
@@ -213,6 +220,34 @@ def best_torch_device():
     return devices[0] if devices else None
 
 
+def gpu_by_default():
+    """
+    Whether models use a GPU when ``gpu`` is not given.
+
+    Returns
+    -------
+    on : bool
+        False if the environment variable ``SUPEREEG_GPU`` is '0', 'false',
+        'no' or 'off' (any case), True otherwise.
+    """
+    return os.environ.get('SUPEREEG_GPU', '').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _installed_torch_device():
+    """The best GPU device of an installed torch ('cuda', 'mps' or None); never installs torch."""
+    if 'installed_device' not in _cache:
+        device = None
+        if importlib.util.find_spec('torch') is not None:
+            try:
+                import torch
+                devices = _torch_devices(torch)
+                device = devices[0] if devices else None
+            except Exception:  # a broken torch install: use numpy
+                device = None
+        _cache['installed_device'] = device
+    return _cache['installed_device']
+
+
 def validate_backend(backend):
     """Check a ``backend`` argument and return it as a lower-case string."""
     if not isinstance(backend, str) or backend.lower() not in BACKENDS:
@@ -226,10 +261,13 @@ def get_backend(gpu=False, backend='auto'):
 
     Parameters
     ----------
-    gpu : bool
+    gpu : bool or None
         With ``backend='auto'``: if True use the best available torch device
         ('cuda', then 'mps'); if there is none (or torch cannot be imported or
-        installed) warn and use numpy.  If False use numpy.
+        installed) warn and use numpy.  If False use numpy.  If None use the
+        best device of an installed torch when there is one (and
+        :func:`gpu_by_default` is True), and numpy otherwise, without
+        installing torch or warning.
     backend : {'auto', 'numpy', 'torch', 'cuda', 'mps'}
         'numpy' forces numpy; 'torch' uses torch on the best device, or on the
         CPU when there is no GPU; 'cuda' and 'mps' require that device and
@@ -240,6 +278,15 @@ def get_backend(gpu=False, backend='auto'):
     backend : NumpyBackend or TorchBackend
     """
     backend = validate_backend(backend)
+    if backend == 'auto' and gpu is None:
+        device = _installed_torch_device() if gpu_by_default() else None
+        if device is None:
+            return _cache.setdefault('numpy', NumpyBackend())
+        key = ('torch', device)
+        if key not in _cache:
+            import torch
+            _cache[key] = TorchBackend(torch, device)
+        return _cache[key]
     if backend == 'numpy' or (backend == 'auto' and not gpu):
         return _cache.setdefault('numpy', NumpyBackend())
 

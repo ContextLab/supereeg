@@ -127,6 +127,37 @@ def test_torch_float64_device_matches_numpy_closely():
 
 
 @pytest.mark.optional
+def test_default_uses_an_installed_gpu(monkeypatch):
+    import importlib.util
+    from supereeg._backend import gpu_by_default, _installed_torch_device
+    monkeypatch.delenv('SUPEREEG_GPU', raising=False)
+    assert gpu_by_default()
+    locs, bos = _brains(20, 8, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')       # the default never warns
+        be = get_backend(gpu=None)
+        mo = Model(bos[0])
+    assert mo.gpu is None and mo._get_backend() is be
+    # the default never installs torch: it uses torch only when torch is already installed
+    if importlib.util.find_spec('torch') is None:
+        assert be.name == 'numpy'
+    else:
+        device = _installed_torch_device()
+        assert device == DEVICE
+        assert be.name == ('numpy' if device is None else 'torch') and be.device == device
+    # gpu=False, SUPEREEG_GPU=0 and an explicit backend all give numpy
+    assert get_backend(gpu=False).name == 'numpy' and Model(bos[0], gpu=False)._get_backend().name == 'numpy'
+    assert Model(bos[0], backend='numpy')._get_backend().name == 'numpy'
+    for off in ('0', 'false', 'No', 'OFF'):
+        monkeypatch.setenv('SUPEREEG_GPU', off)
+        assert not gpu_by_default() and get_backend(gpu=None).name == 'numpy'
+    monkeypatch.setenv('SUPEREEG_GPU', '1')
+    assert get_backend(gpu=None) is be
+    # a copy keeps the default, and an explicit gpu=False is not overridden by the original's setting
+    assert Model(mo).gpu is None
+    assert Model(Model(bos[0], gpu=True) if DEVICE else mo, gpu=False).gpu is False
+
+
 def test_unavailable_device_is_an_error_or_a_warning():
     from supereeg._lazy import ensure_torch
     torch = ensure_torch()
@@ -169,6 +200,23 @@ def test_gpu_backend_is_selected():
     assert Model(bos[0], backend=DEVICE)._get_backend() is be
     # settings travel with copies
     assert Model(mo).gpu is True and mo.copy().gpu is True and mo.get_slice([0, 1]).gpu is True
+
+
+@pytest.mark.gpu
+@needs_gpu
+def test_default_model_runs_on_the_gpu(monkeypatch):
+    monkeypatch.delenv('SUPEREEG_GPU', raising=False)
+    blur_tol, recon_tol = _tolerances()
+    locs, bos = _brains(200, 30, 4)
+    default = Model(bos, locs=locs)
+    assert default._get_backend() is get_backend(gpu=True)
+    cpu = Model(bos, locs=locs, gpu=False)
+    assert cpu._get_backend().name == 'numpy'
+    z_d, z_c = default.get_model(z_transform=True), cpu.get_model(z_transform=True)
+    assert np.abs(off_diag(z_d) - off_diag(z_c)).max() < blur_tol
+    bo = se.Brain(data=bos[0].get_data().values[:, :10], locs=bos[0].get_locs().values[:10], sample_rate=200)
+    r_d, r_c = default.predict(bo).get_data().values, cpu.predict(bo).get_data().values
+    assert np.abs(r_d - r_c).max() < max(recon_tol, 1e-8)
 
 
 @pytest.mark.gpu

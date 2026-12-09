@@ -51,10 +51,13 @@ class Model:
     template : supereeg.Nifti or filepath
         A Nifti object (or a path to one) whose voxels set the model
         locations; takes precedence over ``locs``
-    gpu : boolean
-        If True use the best available GPU through torch ('cuda', then 'mps')
-        for the heavy linear algebra, falling back to numpy with a warning
-        when there is none (default: False).
+    gpu : bool or None
+        Whether to use a GPU, through torch, for the heavy linear algebra.
+        None (default): use the best GPU ('cuda', then 'mps') if torch is
+        installed and sees one, and numpy otherwise; torch is not installed
+        for this, and the environment variable ``SUPEREEG_GPU=0`` turns it
+        off.  True: use the best GPU, installing torch if needed, and fall
+        back to numpy with a warning when there is none.  False: use numpy.
     numerator : numpy.ndarray
         (Optional) A locations x locations matrix comprising the sum of the
         Fisher z-transformed correlation matrices over subjects, in log space:
@@ -132,8 +135,9 @@ class Model:
         Meta data
     date_created : str
         Time the model was created
-    gpu : bool
-        Whether the best available GPU is used for the heavy linear algebra
+    gpu : bool or None
+        The ``gpu`` argument: None (use a GPU if one is available), True or
+        False
     backend : str
         The backend that was asked for ('auto', 'numpy', 'torch', 'cuda' or 'mps')
 
@@ -142,15 +146,15 @@ class Model:
     model : supereeg.Model instance
         A model that can be used to infer timeseries from unknown locations
     """
-    def __init__(self, data=None, locs=None, template=None, gpu=False,
+    def __init__(self, data=None, locs=None, template=None, gpu=None,
                  numerator=None, denominator=None,
                  n_subs=None, meta=None, date_created=None, rbf_width=None, save=None,
                  mask=None, combine='fisher', backend='auto'):
         from .load import load
 
-        self.gpu = bool(gpu)
+        self.gpu = None if gpu is None else bool(gpu)
         self.backend = validate_backend(backend)
-        if isinstance(data, Model) and not self.gpu and self.backend == 'auto':
+        if isinstance(data, Model) and gpu is None and self.backend == 'auto':
             # a copy of a model keeps computing where the original did
             self.gpu, self.backend = data.gpu, data.backend
         if self.gpu or self.backend not in ('auto', 'numpy'):
