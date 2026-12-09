@@ -1,19 +1,19 @@
 from __future__ import print_function
 from __future__ import division
-from past.utils import old_div
 import supereeg as se
 import glob
-from supereeg.helpers import *
+import numpy as np
+import pandas as pd
+from supereeg.helpers import tal2mni, filter_elecs
 from scipy.stats import kurtosis, zscore
 import os
 
-## don't understand why i have to do this:
+# private helpers are not part of the star-free public names above
 from supereeg.helpers import _std, _gray, _resample_nii, _apply_by_file_index, _kurt_vals, _get_corrmat, _z2r, _r2z, \
     _log_rbf, \
     _timeseries_recon, _chunker, \
     _corr_column, _normalize_Y, _near_neighbor, _vox_size, _count_overlapping, _resample, \
     _nifti_to_brain, _brain_to_nifti, _to_log_complex, _to_exp_real, _logsubexp
-from supereeg.model import _recover_model
 
 locs = np.array([[-61., -77.,  -3.],
                  [-41., -77., -23.],
@@ -110,14 +110,14 @@ def test_z_score():
 
 def test_int_z2r():
     z = 1
-    test_val = old_div((np.exp(2 * z) - 1), (np.exp(2 * z) + 1))
+    test_val = (np.exp(2 * z) - 1) / (np.exp(2 * z) + 1)
     input_val = _z2r(z)
     assert isinstance(input_val, (float, int))
     assert test_val == input_val
 
 def test_array_z2r():
     z = np.array([1, 2, 3])
-    test_val = old_div((np.exp(2 * z) - 1), (np.exp(2 * z) + 1))
+    test_val = (np.exp(2 * z) - 1) / (np.exp(2 * z) + 1)
     test_fun = _z2r(z)
     assert isinstance(test_fun, np.ndarray)
     assert np.allclose(test_val, test_fun)
@@ -133,7 +133,7 @@ def test_int_r2z():
     test_val = 0.5 * (np.log(1 + r) - np.log(1 - r))
     test_fun = _r2z(r)
     assert isinstance(test_fun, (float, int))
-    assert test_val == test_fun
+    assert np.isclose(test_val, test_fun, rtol=1e-14, atol=0)
 
 def test_array_r2z():
     r = np.array([.1, .2, .3])
@@ -146,6 +146,8 @@ def test_log_rbf():
     weights = _log_rbf(locs, locs[:10])
     assert isinstance(weights, np.ndarray)
     assert np.allclose(np.diag(weights), 0)
+    assert weights.shape == (12, 10)
+    assert np.isclose(weights[0, 1], -np.sum((locs[0] - locs[1]) ** 2) / 20)
 
 def test_tal2mni():
     tal_vals = tal2mni(locs)
@@ -160,16 +162,34 @@ def test_reconstruct():
     corr_vals = _corr_column(actual_test.values, recon_test.data.values)
     assert np.all(corr_vals[~np.isnan(corr_vals)] <= 1) and np.all(corr_vals[~np.isnan(corr_vals)] >= -1)
 
+    # the observed electrodes come back z-scored within session, so they correlate
+    # perfectly with the truth within each session
+    observed = [i for i, label in enumerate(recon_test.label) if label == 'observed']
+    assert len(observed) == bo.get_locs().shape[0]
+    assert recon_test.label.count('reconstructed') == len(locs) - len(observed)
+    for session in (1, 2):
+        rows = (bo.sessions == session).values
+        z = zscore(bo.get_data().values[rows])
+        assert np.allclose(recon_test.data.values[rows][:, observed], z)
+    # force_update predicts with a copy of the model that includes the patient
+    assert test_model.n_subs == n_subs
+    updated = test_model.update(bo, inplace=False)
+    assert np.allclose(recon_test.data.values, updated.predict(bo, nearest_neighbor=False).data.values)
+
 def test_filter_elecs():
     bo_f = filter_elecs(bo)
     assert isinstance(bo_f, se.Brain)
 
 
 def test_corr_column():
-    X = np.matrix([[1, 2, 3], [1, 2, 3]])
-    corr_vals = _corr_column(np.array([[.1, .4], [.2, .5], [.3, .6]]), np.array([[.1, .4], [.2, .5], [.3, .6]]))
-    print(corr_vals)
-    assert isinstance(corr_vals, (float, np.ndarray))
+    X = np.array([[.1, .4], [.2, .5], [.3, .6]])
+    corr_vals = _corr_column(X, X)
+    assert isinstance(corr_vals, np.ndarray)
+    assert np.allclose(corr_vals, [1, 1])
+    # column by column: a reversed column correlates -1, and the values match np.corrcoef
+    Y = np.column_stack((X[::-1, 0], np.array([.3, .1, .9])))
+    expected = [np.corrcoef(X[:, k], Y[:, k])[0, 1] for k in range(2)]
+    assert np.allclose(_corr_column(X, Y), expected) and np.isclose(expected[0], -1)
 
 def test_normalize_Y():
     normed_y = _normalize_Y(np.array([[.1, .4], [.2, .5], [.3, .6]]))
@@ -180,7 +200,7 @@ def test_normalize_Y():
 def test_model_compile(tmpdir):
     p = tmpdir.mkdir("sub")
     for m in range(len(data)):
-        model = se.Model(data=data[m], locs=locs)
+        model = se.Model(data=data[m], locs=locs, rbf_width=100)
         model.save(fname=os.path.join(p.strpath, str(m)))
     model_data = glob.glob(os.path.join(p.strpath, '*.mo'))
     mo = se.Model(model_data)
@@ -193,6 +213,7 @@ def test_timeseries_recon():
     recon = _timeseries_recon(bo, test_model, 2)
     assert isinstance(recon, np.ndarray)
     assert np.shape(recon)[1] == np.shape(test_model.get_locs())[0]
+    assert np.allclose(recon, test_model.predict(bo).get_data().values)
 
 def test_chunker():
     chunked = _chunker([1,2,3,4,5], 2)
@@ -203,14 +224,20 @@ def test_chunker():
 def test_near_neighbor_auto():
     new_bo = _near_neighbor(bo, test_model, match_threshold='auto')
     assert isinstance(new_bo, se.Brain)
+    # the electrodes already sit on model locations, so nothing moves
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
+    assert np.allclose(new_bo.get_data(), bo.get_data())
 
 def test_near_neighbor_none():
     new_bo = _near_neighbor(bo, test_model, match_threshold=0)
     assert isinstance(new_bo, se.Brain)
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
 
 def test_near_neighbor_int():
     new_bo = _near_neighbor(bo, test_model, match_threshold=10)
     assert isinstance(new_bo, se.Brain)
+    assert np.allclose(new_bo.get_locs(), bo.get_locs())
+    assert np.allclose(new_bo.orig_locs, bo.get_locs())
 
 def test_vox_size():
     v_size = _vox_size(test_model.locs)
@@ -247,6 +274,6 @@ def test_bo_nii_bo():
 def test_nii_bo_nii():
     bo_nii = se.Brain(_gray(20))
     nii = _brain_to_nifti(bo_nii, _gray(20))
-    nii_0 = _gray(20).get_data().flatten()
+    nii_0 = _gray(20).get_fdata().flatten()
     nii_0[np.isnan(nii_0)] = 0
-    assert np.allclose(nii_0, nii.get_data().flatten())
+    assert np.allclose(nii_0, nii.get_fdata().flatten())

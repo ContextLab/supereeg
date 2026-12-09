@@ -1,0 +1,93 @@
+name: tests
+
+on:
+  push:
+    branches: [master, "release-*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    env:
+      MPLBACKEND: Agg
+      # the core install only: optional dependencies are not installed here,
+      # and the tests that need them run in the "optional" job below
+      SUPEREEG_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # example data and models are downloaded on first use; keep them
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/supereeg-data
+          key: supereeg-data-v1
+          enableCrossOsArchive: true
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q -m "not optional" --cov=supereeg --cov-report=term-missing
+        env:
+          SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
+
+  # Everything, including the tests of optional features (torch backend,
+  # hypertools and 3D plots), whose packages are installed on first use.
+  optional:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # off-screen rendering for the 3D plots (pyvista, through htfa)
+      - uses: pyvista/setup-headless-display-action@v5
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/supereeg-data
+          key: supereeg-data-v1
+          enableCrossOsArchive: true
+      # the brain surface meshes for the 3D plots are downloaded by htfa on first use; keep
+      # them, in one cache for all systems (the download server often refuses the runners)
+      - uses: actions/cache@v4
+        with:
+          path: .htfa-data
+          key: brainnet-meshes-v1
+          enableCrossOsArchive: true
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+        env:
+          SUPEREEG_DATA_DIR: ${{ runner.temp }}/supereeg-data
+          HTFA_DATA_DIR: ${{ github.workspace }}/.htfa-data
+
+  # The lowest versions the dependency floors in pyproject.toml allow.
+  min-versions:
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: astral-sh/setup-uv@v6
+      # --seed puts pip in the venv: on-demand installs (supereeg._lazy) run `python -m pip`
+      - run: uv venv --seed .venv
+      - run: uv pip install --resolution lowest-direct -e . "pytest>=8"
+      - run: uv pip list
+      - run: .venv/bin/pytest -q -m "not optional"
+        env:
+          SUPEREEG_AUTO_INSTALL: "0"

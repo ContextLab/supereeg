@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 
-from __future__ import print_function
-#from builtins import range
 import supereeg as se
 import numpy as np
-import scipy
 import pytest
+from supereeg._backend import best_torch_device
+from supereeg._model_helpers import _to_log_complex
+
+# the GPU tests run on whatever device torch offers here (CUDA, or MPS on Apple silicon)
+needs_gpu = pytest.mark.skipif(best_torch_device() is None, reason='torch finds no CUDA or MPS device')
 
 # some example locations
 
@@ -35,41 +37,67 @@ data = [se.simulate_model_bos(n_samples=10, sample_rate=10, locs=locs, sample_lo
                               set_random_seed=123, noise=0) for x in range(n_subs)]
 
 # test model to compare
-test_model = se.Model(data=data[0:3], locs=locs, rbf_width=20, n_subs=3)
+test_model = se.Model(data=data[0:3], locs=locs, rbf_width=20)
 
 
 def test_create_model_1bo():
     model = se.Model(data=data[0], locs=locs)
     assert isinstance(model, se.Model)
+    assert model.n_subs == 1
+    assert model.n_locs == len(locs)
+    # entries between the subject's own electrodes are its correlation matrix
+    inds = [int(np.flatnonzero((model.get_locs().values == l).all(axis=1))[0]) for l in data[0].get_locs().values]
+    assert np.allclose(model.get_model()[np.ix_(inds, inds)], np.corrcoef(data[0].get_data().values.T))
 
 def test_create_model_2bo():
     model = se.Model(data=data[0:2], locs=locs)
     assert isinstance(model, se.Model)
+    assert model.n_subs == 2
+    assert test_model.n_subs == 3
 
 def test_create_model_superuser():
-    locs = np.random.multivariate_normal(np.zeros(3), np.eye(3), size=10)
-    numerator = scipy.linalg.toeplitz(np.linspace(0,10,len(locs))[::-1])
-    denominator = np.random.multivariate_normal(np.zeros(10), np.eye(10), size=10)
-    model = se.Model(numerator=numerator, denominator=denominator, locs=locs, n_subs=2)
+    # numerator and denominator are log-space quantities: the log of the summed
+    # Fisher-z values (positive part real, negative part imaginary) and the log of
+    # the summed weights
+    rng = np.random.default_rng(0)
+    locs = np.unique(rng.multivariate_normal(np.zeros(3), np.eye(3), size=10), axis=0)
+    z = rng.standard_normal((10, 10))
+    z = z + z.T
+    weights = rng.uniform(1, 2, (10, 10))
+    weights = weights + weights.T
+    model = se.Model(numerator=_to_log_complex(z * weights), denominator=np.log(weights), locs=locs, n_subs=2)
     assert isinstance(model, se.Model)
+    assert model.n_subs == 2
+    off = ~np.eye(10, dtype=bool)
+    assert np.allclose(model.get_model()[off], np.tanh(z)[off])
+    assert np.allclose(model.get_model(z_transform=True)[off], z[off])
 
 def test_model_predict():
     model = se.Model(data=data[0:2], locs=locs)
+    n_before = model.n_locs
     bo = model.predict(data[0], nearest_neighbor=False)
-    print(data[0].dur)
     assert isinstance(bo, se.Brain)
+    assert model.n_locs == n_before
+    assert bo.get_data().shape == (n_samples, len(locs))
+    assert sorted(set(bo.label)) == ['observed', 'reconstructed']
+    assert bo.label.count('observed') == n_elecs
 
+@pytest.mark.gpu
+@needs_gpu
 def test_model_gpu_predict():
-    cupy = pytest.importorskip("cupy")
     cpu_model = se.Model(data=data[0:2], locs=locs)
     cpu_bo = cpu_model.predict(data[3], nearest_neighbor=False)
     gpu_model = se.Model(data=data[0:2], locs=locs, gpu=True)
     gpu_bo = gpu_model.predict(data[3], nearest_neighbor=False)
-    assert np.allclose(gpu_model.numerator, cpu_model.numerator, equal_nan=True)
-    assert np.allclose(gpu_model.denominator, cpu_model.denominator, equal_nan=True)
+    assert gpu_model._get_backend().name == 'torch'
+    # log-space numerators and denominators agree to float32 precision
+    assert np.allclose(gpu_model.numerator.real, cpu_model.numerator.real, rtol=0, atol=1e-3)
+    assert np.allclose(gpu_model.numerator.imag, cpu_model.numerator.imag, rtol=0, atol=1e-3)
+    assert np.allclose(gpu_model.denominator, cpu_model.denominator, rtol=0, atol=1e-3)
+    assert np.allclose(gpu_model.get_model(), cpu_model.get_model(), rtol=0, atol=1e-4)
     assert isinstance(cpu_bo, se.Brain)
     assert isinstance(gpu_bo, se.Brain)
-    assert np.allclose(cpu_bo.get_data(), gpu_bo.get_data(), rtol=0, atol=2e-5, equal_nan=True)
+    assert np.allclose(cpu_bo.get_data(), gpu_bo.get_data(), rtol=0, atol=1e-3, equal_nan=True)
 
 def test_model_predict_nn():
     print(data[0].dur)
@@ -113,13 +141,17 @@ def test_model_update_inplace():
 
 def test_model_update_not_inplace():
     mo = se.Model(data=data[1:3], locs=locs)
-    mo = mo.update(data[0], inplace=False)
-    assert isinstance(mo, se.Model)
+    updated = mo.update(data[0], inplace=False)
+    assert isinstance(updated, se.Model)
+    assert updated.n_subs == 3 and mo.n_subs == 2
+    assert np.allclose(updated.get_model(), test_model.get_model())
 
 def test_model_update_with_model():
     mo = se.Model(data=data[1:3], locs=locs)
-    mo = mo.update(mo, inplace=False)
-    assert isinstance(mo, se.Model)
+    doubled = mo.update(mo, inplace=False)
+    assert isinstance(doubled, se.Model)
+    assert doubled.n_subs == 2 * mo.n_subs
+    assert np.allclose(doubled.get_model(), mo.get_model())
 
 def test_model_update_with_model_and_bo():
     mo = se.Model(data=data[1:3], locs=locs)
@@ -129,8 +161,10 @@ def test_model_update_with_model_and_bo():
 def test_model_update_with_array():
     mo = se.Model(data=data[1:3], locs=locs)
     d = np.random.rand(*mo.numerator.shape)
-    mo = se.Model([mo, d], locs=mo.get_locs())
+    with pytest.warns(UserWarning, match='not symmetric'):
+        mo = se.Model([mo, d], locs=mo.get_locs())
     assert isinstance(mo, se.Model)
+    assert mo.n_subs == 3
 
 #This syntax is ambiguous and no longer supported
 #def test_model_update_with_smaller_array():
@@ -143,6 +177,9 @@ def test_model_get_model():
     mo = se.Model(data=data[1:3], locs=locs)
     m = mo.get_model()
     assert isinstance(m, np.ndarray)
+    assert m.shape == (len(locs), len(locs))
+    assert np.allclose(m, m.T) and np.array_equal(np.diag(m), np.ones(len(locs)))
+    assert np.all(np.abs(m) <= 1)
 
 def test_model_get_slice():
     mo = se.Model(data=data[1:3], locs=locs)
@@ -203,8 +240,9 @@ def test_model_subtract():
     except AssertionError:
         assert True == True
 
+@pytest.mark.gpu
+@needs_gpu
 def test_cpu_vs_gpu_single_subject():
-    cupy = pytest.importorskip("cupy")
     locs = np.random.randn(25, 3)
     bo1 = se.simulate_bo(n_samples=512*30, locs=locs, sample_rate=512)
     bo2 = se.simulate_bo(n_samples=512*30, locs=locs, sample_rate=512)
@@ -219,8 +257,9 @@ def test_cpu_vs_gpu_single_subject():
     assert mo_cpu.locs.equals(mo_gpu.locs)
     assert np.allclose(mo_cpu.get_model(), mo_gpu.get_model())
 
+@pytest.mark.gpu
+@needs_gpu
 def test_cpu_vs_gpu_mult_subject():
-    cupy = pytest.importorskip("cupy")
     locs1 = np.random.randn(25, 3)
     bo1a = se.simulate_bo(n_samples=512*30, locs=locs1, sample_rate=512)
     bo1b = se.simulate_bo(n_samples=512*30, locs=locs1, sample_rate=512)

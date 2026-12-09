@@ -17,14 +17,19 @@ import numpy as np
 # load example model
 model = se.load('example_model')
 
-# loading older models
-num = se.load('example_model', field='numerator')
-denom = se.load('example_model', field='denominator')
+# check out the model object
+model.info()
+
+# the model as a correlation matrix (locations x locations)
+corrmat = model.get_model()
+print(corrmat.shape)
+
+# you can also load single fields of a saved model
 locs = se.load('example_model', field='locs')
 n_subs = se.load('example_model', field='n_subs')
 
-# create new model from old data
-new_model = se.Model(data=np.divide(num, denom), locs=locs, n_subs=n_subs)
+# create a new model from a correlation matrix, its locations and the number of subjects
+new_model = se.Model(data=corrmat, locs=locs, n_subs=n_subs)
 
 # these should be the same
 assert np.allclose(new_model.get_model(), model.get_model())

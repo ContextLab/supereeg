@@ -72,6 +72,9 @@ instance/
 
 # Sphinx documentation
 docs/_build/
+docs/auto_examples/
+docs/generated/
+docs/sg_execution_times.rst
 
 # PyBuilder
 target/
@@ -120,3 +123,8 @@ test.py
 /*.ipynb
 /profiles
 stats.py
+
+# Claude Code
+CLAUDE.md
+notes/
+.claude/

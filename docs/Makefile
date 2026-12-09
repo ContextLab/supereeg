@@ -41,9 +41,6 @@ help:
 clean:
 	-rm -rf $(BUILDDIR)/*
 
-notebooks:
-	make -C tutorial notebooks
-
 html:
 	$(SPHINXBUILD) -b html -E $(ALLSPHINXOPTS) $(BUILDDIR)/html
 	@echo

@@ -1,14 +1,29 @@
-#deal with numpy import warnings due to cython (https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility)
-import warnings
-warnings.filterwarnings("ignore", message="numpy.dtype size changed")
-warnings.filterwarnings("ignore", message="numpy.ufunc size changed")
+"""supereeg: infer whole-brain activity from sparse intracranial recordings."""
+from importlib.metadata import PackageNotFoundError, version as _version
 
 from .brain import Brain
-from .model import Model
-from .nifti import Nifti
+from .model import Model, UnstableModelError
+from .nifti import Nifti, Nifti2
 from .location import Location
-from .load import load
-from .simulate import *
-from .helpers import tal2mni
-from .kernel import blur
+from .predictor import Predictor
+from .load import load, get_data_dir, DownloadError
+from .save import save
+from .simulate import (simulate_locations, simulate_model_bos, simulate_model_data,
+                       simulate_bo, create_cov)
+from .helpers import tal2mni, average_corrmats
+from ._lazy import set_autoinstall, require
 
+try:
+    __version__ = _version('supereeg')
+except PackageNotFoundError:  # running from a source tree that is not installed
+    __version__ = 'unknown'
+
+__all__ = [
+    'Brain', 'Model', 'Nifti', 'Nifti2', 'Location', 'Predictor',
+    'UnstableModelError', 'DownloadError',
+    'load', 'save', 'get_data_dir',
+    'simulate_locations', 'simulate_model_bos', 'simulate_model_data', 'simulate_bo', 'create_cov',
+    'tal2mni', 'average_corrmats',
+    'set_autoinstall', 'require',
+    '__version__',
+]
