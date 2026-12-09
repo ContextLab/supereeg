@@ -100,7 +100,7 @@ class TorchBackend:
         return self.torch.from_numpy(X).to(self.device)
 
     def _numpy(self, T):
-        return T.detach().cpu().numpy().astype(np.float64)
+        return T.detach().cpu().numpy().astype(np.float64, copy=False)
 
     def sandwich(self, A, mats, B):
         """Return ``[A @ M @ B.T for M in mats]`` as float64 numpy arrays."""

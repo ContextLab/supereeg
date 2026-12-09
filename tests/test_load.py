@@ -134,12 +134,12 @@ def test_bo_load_slice4():
 
 def test_bo_load_slice_raise_error():
     with pytest.raises(IndexError):
-        bo = se.load('example_data', sample_inds=range(10), loc_inds=range(10))
+        se.load('example_data', sample_inds=range(10), loc_inds=range(10))
 
 def test_bo_load_field_raise_error():
     with pytest.raises(ValueError):
-        bo = se.load('example_data', field='locs', sample_inds=range(10),
-                     loc_inds=range(10))
+        se.load('example_data', field='locs', sample_inds=range(10),
+                loc_inds=range(10))
 
 def test_bo_load_field_locs():
     locs = se.load('example_data', field='locs')
@@ -151,7 +151,7 @@ def test_model_load_field_locs():
 
 def test_model_load_field_nii_raise_error():
     with pytest.raises(ValueError):
-        bo = se.load('example_nifti', field='locs')
+        se.load('example_nifti', field='locs')
 
 
 # ---------------------------------------------------------------------------

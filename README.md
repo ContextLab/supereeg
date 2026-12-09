@@ -41,7 +41,18 @@ To switch off the automatic installation, call `se.set_autoinstall(False)` or se
 
 <h3>GPU acceleration</h3>
 
-NVIDIA GPUs (CUDA) and Apple silicon GPUs (MPS) are supported, through [PyTorch](https://pytorch.org/).  The GPU computes the matrix products used to blur correlation matrices; the rest of model building runs on the CPU either way, so the GPU makes little difference to the total time.  For example, building a 3000-location model from 10 simulated patients took about 15 seconds with either backend on a 64-core machine with an NVIDIA RTX A6000.  Results agree between backends to about 1e-15 on CUDA (float64) and 1e-4 on MPS (float32).
+NVIDIA GPUs (CUDA) and Apple silicon GPUs (MPS) are supported, through [PyTorch](https://pytorch.org/).  Building a model sums every patient's blurred correlation matrix with one set of matrix products; with a GPU, those products and the logarithms over the locations x locations matrix run on the GPU.  Times to build a model from 10 simulated patients with 80 electrodes each (`scripts/benchmark_model_building.py`):
+
+| Model locations | CPU (numpy, 64 cores) | NVIDIA RTX A6000 (CUDA) |
+|-|-|-|
+| 1,000 | 0.3 s | 0.4 s |
+| 3,000 | 1.9 s | 0.6 s |
+| 6,000 | 4.4 s | 1.7 s |
+| 10,000 | 11.9 s | 4.4 s |
+| 15,000 | 23.4 s | 9.9 s |
+
+On an Apple silicon laptop, a 3,000-location model took 0.37 s with numpy and 0.17 s on the GPU (MPS).  Results agree between backends to about 1e-14 on CUDA (float64) and 1e-5 on MPS (float32).
+
 To enable GPU acceleration for building models, pass `gpu=True` to `se.Model`.  PyTorch is installed the first time it is needed (or install it yourself with `pip install "supereeg[gpu]"`).  If no GPU is available, a warning is given and the CPU is used.
 
 <h3>One time setup</h3>

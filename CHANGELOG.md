@@ -46,6 +46,15 @@ Results from 0.3.0 can differ from 0.2.x.  The changes that matter most:
   h5py (deepdish is no longer used).  Files written by earlier versions,
   including the example data, can still be read.
 - **GPU backend.**  `gpu=True` uses torch (CUDA or Apple MPS) instead of CuPy.
+  Building a model sums the blurred correlation matrices of every subject
+  with one set of matrix products, followed by one pass of logarithms over
+  the locations x locations matrix (on the GPU when there is one), instead
+  of one pass per subject.
+- **`Model.update` blurs new subjects once.**  The new data's model is built
+  at the union of locations rather than at its own electrodes and then
+  blurred again, so updating a model with more subjects gives the same
+  model as building it from all of them (before, entries could differ by
+  more than 1 in Fisher z).
 - **Python 3.10 or later** is required.
 
 ### New features

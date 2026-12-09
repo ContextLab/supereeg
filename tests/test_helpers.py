@@ -2,11 +2,13 @@ from __future__ import print_function
 from __future__ import division
 import supereeg as se
 import glob
-from supereeg.helpers import *
+import numpy as np
+import pandas as pd
+from supereeg.helpers import tal2mni, filter_elecs
 from scipy.stats import kurtosis, zscore
 import os
 
-## don't understand why i have to do this:
+# private helpers are not part of the star-free public names above
 from supereeg.helpers import _std, _gray, _resample_nii, _apply_by_file_index, _kurt_vals, _get_corrmat, _z2r, _r2z, \
     _log_rbf, \
     _timeseries_recon, _chunker, \
@@ -180,10 +182,14 @@ def test_filter_elecs():
 
 
 def test_corr_column():
-    X = np.array([[1, 2, 3], [1, 2, 3]])
-    corr_vals = _corr_column(np.array([[.1, .4], [.2, .5], [.3, .6]]), np.array([[.1, .4], [.2, .5], [.3, .6]]))
-    print(corr_vals)
-    assert isinstance(corr_vals, (float, np.ndarray))
+    X = np.array([[.1, .4], [.2, .5], [.3, .6]])
+    corr_vals = _corr_column(X, X)
+    assert isinstance(corr_vals, np.ndarray)
+    assert np.allclose(corr_vals, [1, 1])
+    # column by column: a reversed column correlates -1, and the values match np.corrcoef
+    Y = np.column_stack((X[::-1, 0], np.array([.3, .1, .9])))
+    expected = [np.corrcoef(X[:, k], Y[:, k])[0, 1] for k in range(2)]
+    assert np.allclose(_corr_column(X, Y), expected) and np.isclose(expected[0], -1)
 
 def test_normalize_Y():
     normed_y = _normalize_Y(np.array([[.1, .4], [.2, .5], [.3, .6]]))
